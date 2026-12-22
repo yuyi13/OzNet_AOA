@@ -1,197 +1,178 @@
-# Assessing the area of applicability of machine learning models for spatial soil moisture prediction in southeastern Australia
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/recap/readme-banner-dark.svg">
+    <img alt="OzNet_AOA · Area of applicability for upscaled OzNet soil moisture" src="docs/assets/recap/readme-banner-light.svg" width="100%">
+  </picture>
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![R 4.3.1](https://img.shields.io/badge/R-4.3.1-276DC3?style=flat&logo=R&logoColor=white)](https://www.r-project.org/)
-[![Zenodo](https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.15290777-1682D4?style=flat)](https://doi.org/10.5281/zenodo.15290777)
-[![Article](https://img.shields.io/badge/Article-IEEE%20TGRS-0A70A3?style=flat)](https://doi.org/10.1109/TGRS.2025.3565818)
-[![Dataset](https://img.shields.io/badge/Dataset-CSIRO%20Data%20Access%20Portal-00A9CE?style=flat)](https://doi.org/102.100.100/705658)
+<p align="center">
+  <a href="https://github.com/yuyi13"><img alt="RECAP: Reproduction" src="docs/assets/recap/recap-reproduction.svg"></a>
+  <a href="https://doi.org/10.1109/TGRS.2025.3565818"><img alt="Article: IEEE TGRS 2025" src="https://img.shields.io/badge/article-IEEE%20TGRS%202025-00629B"></a>
+  <a href="https://doi.org/10.1109/IGARSS53475.2024.10642763"><img alt="Conference paper: IGARSS 2024" src="https://img.shields.io/badge/conference-IGARSS%202024-00629B"></a>
+  <a href="https://doi.org/10.25919/dhxv-nz94"><img alt="Data: CSIRO Data Access Portal" src="https://img.shields.io/badge/data-CSIRO%20DAP-00A9CE"></a>
+  <a href="https://doi.org/10.5281/zenodo.15290777"><img alt="Code archive: Zenodo" src="https://img.shields.io/badge/code%20archive-Zenodo-1682D4"></a>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-yellow"></a>
+</p>
 
-## Contents
+# Spatial soil moisture prediction from in situ data upscaled to Landsat footprint: Assessing area of applicability of machine learning models
 
-- [Overview](#overview)
-- [Repository structure](#repository-structure)
-- [Background](#background)
-- [The AOA concept](#the-aoa-concept)
-- [Demo](#demo)
-- [Experimental scripts](#experimental-scripts)
-- [Figure scripts](#figure-scripts)
-- [Permalink](#permalink)
-- [How to cite](#how-to-cite)
-- [References](#references)
+This repository accompanies Yu et al. (2025) in *IEEE Transactions on Geoscience and Remote Sensing*. The study upscales near-surface soil moisture (SM) from 28 OzNet stations in the Yanco agricultural region of New South Wales to daily 100 m grids with random forest (RF) and XGBoost (XGB) models, and it maps where each model remains applicable with the area of applicability (AOA) of Meyer and Pebesma (2021). The repository holds a runnable AOA demonstration, the files that reproduce all 19 figures of the paper, and the reference scripts of the full processing workflow.
 
-## Overview
+## Scientific background
 
-This repository is structured to support reproducible research for "Spatial soil moisture prediction from in situ data upscaled to Landsat footprint: Assessing area of applicability of machine learning models" ([Yu et al., 2025](#how-to-cite)). It presents the assessment of the area of applicability (AOA) of two machine learning (ML) models for spatial soil moisture (SM) prediction extrapolated from the OzNet Hydrological Monitoring Network in Yanco, Australia. The [demo](#demo) provides the functionality of AOA determination of the trained models. The [experimental](#experimental-scripts) and [figure](#figure-scripts) scripts are for reference purposes only.
+Satellite SM retrievals and station measurements differ in support, so point-to-pixel comparisons need care. Data-driven upscaling of station SM allows statistically sound comparisons, yet the spatial extent within which an upscaling model keeps its cross-validated accuracy is rarely quantified (Crow et al., 2012). The AOA (Meyer and Pebesma, 2021) delineates that extent. It compares the predictor values of every prediction location with those of the training data through a dissimilarity index (DI), weighted by variable importance, and places locations whose DI falls below a threshold (the upper whisker of the training DI, Q3 + 1.5 IQR) inside the AOA.
 
-## Repository structure
+The study area is the Yanco agricultural region (146.00–147.00° E, 34.30–35.30° S; 100 km × 100 km) in the Murrumbidgee catchment, with the hot, dry summers and cool, moist winters typical of agricultural southeastern Australia. The AOA analysis is extended to a 300 km × 300 km region (144.50–147.50° E, 33.00–36.00° S) to test the reach of the trained models.
 
-The current repository layout is:
+<p align="center">
+  <img src="docs/assets/figures/fig_study_area.jpg" width="750" alt="Study area (Fig. 1)">
+  <br><em>Study area (Fig. 1).</em>
+</p>
 
-```text
-OzNet_AOA/
-├── 0_ancillary/                  Bundled ancillary inputs used by the demo and reference workflows
-│   ├── OzNet_cleaned_data/       28 cleaned OzNet station CSV files
-│   ├── OzNet_study_sites.csv     Site metadata for the study area
-│   ├── var_dynamic/              Example dynamic predictor rasters
-│   └── var_static/               Static 100 m predictor rasters
-├── 1_aoa_demo/                   Runnable AOA demonstration with sample assets
-│   ├── demo.R                    End-to-end demo script
-│   ├── xgb_model_caret_4fold_spatial_cv.rds
-│   └── xgb_tdi_caret_4fold_spatial_cv.rds
-├── 2_experimental_scripts/       Reference scripts for the full paper workflow
-│   ├── 1.1-1.2_*                 Covariate preprocessing, projection, and fusion
-│   ├── 2.1-2.2_*                 Model training and spatial prediction
-│   ├── 3.1-3.2_*                 AOA calculation and summary metrics
-│   └── 4.1-4.3_*                 Independent evaluation and product comparison
-├── 3_figure_scripts/             One script per paper figure plus shared helpers
-│   ├── figure_utils.R            Shared plotting utilities
-│   └── <figure_number>_*.R       Figure-specific reproduction scripts
-├── figures/                      Exported figures used in this README
-├── LICENSE                       MIT license
-└── README.md                     Project overview, usage, and citation details
+## Repository map
+
+| Folder | What it holds | Status |
+|---|---|---|
+| [`demo/`](demo/) | AOA of an XGBoost model trained on the bundled data, checked against the 2025 reference run | Runnable |
+| [`scripts/figures/`](scripts/figures/) | One file per paper figure: 16 R scripts with their source data, and three PowerPoint sources | Runnable |
+| [`scripts/analysis/`](scripts/analysis/) | The processing workflow of the paper in five stages | Reference-only |
+| [`ancillary/`](ancillary/) | Demo inputs: 28 OzNet station tables and 13 predictor rasters for 5 February 2016 | Data |
+| [`docs/`](docs/) | README images, RECAP assets and the path changes of December 2026 | Documentation |
+
+*Runnable* means that the command completes with the files in this repository. *Reference-only* scripts record the published processing; they need inputs that are not public.
+
+## Quick start
+
+Clone the repository and run the demo:
+
+```bash
+git clone https://github.com/yuyi13/OzNet_AOA.git
+cd OzNet_AOA
+Rscript demo/demo.R
 ```
 
-## Background
+The demo needs R (4.3 or later) with the packages `terra`, `caret`, `CAST`, `xgboost`, `plyr` and `RColorBrewer`, and takes about two minutes. It trains an XGBoost model with a fourfold spatial cross-validation on the 28 station tables (2016–2019), computes the DI of the training data and its threshold, and maps the DI and the AOA for 5 February 2016. Cells whose DI lies below the threshold are inside the AOA:
 
-The inherent spatial mismatch between satellite-derived and ground-observed near-surface SM data necessitates cautious interpretation of point-to-pixel comparisons. While data-driven upscaling of point-scale SM enables statistically sound comparisons, it often lacks uncertainty quantification for the reliable spatial extent estimates of implemented models. Considering that all upscaling strategies inherently carry nonnegligible errors (Crow et al., 2012), and are potentially influenced by spatial autocorrelation, it is crucial to assess the spatial distribution of error magnitudes and extrapolate the applicability of SM prediction at a relatively broader spatial scale. Emerging spatial analysis tools, such as the AOA metric (Meyer and Pebesma, 2021), which describes the spatial region where a prediction model is expected to maintain cross-validation performance, offer the capability of quantifying these spatial uncertainties.
+<p align="center">
+  <img src="docs/assets/figures/fig03_aoa_illustration.png" width="420" alt="Binary determination of the AOA from the DI (Fig. 3)">
+  <br><em>Binary determination of the AOA from the DI (Fig. 3).</em>
+</p>
 
-The Yanco agricultural region (146.00-147.00 °E and 34.30-35.30 °S; 100 km × 100 km) was designated as the study area. Yanco is situated within the Murrumbidgee Catchment, with a Mediterranean climate that is representative for the majority of agricultural regions in southeastern Australia (i.e., hot dry summer and cool moist winter). The AOA assessment is also extended to a broader region (144.50-147.50 °E and 33.00-36.00 °S; 300 km × 300 km) to fully explore the prediction capabilities of trained ML models.
+The demo writes its outputs to `demo/outputs/` and ends by comparing the run with the 2025 reference:
 
-<p>
-<img src="figures/fig_study_area.jpg" width="750">
+| Metric | 2025 reference | Run of December 2026 (R 4.5.2, `xgboost` 3.2.1, `caret` 7.1.0, `CAST` 1.1.2) |
+|---|---|---|
+| AOA threshold (DI) | 0.345 | 0.352 |
+| Share of the map inside the AOA | 37.8% | 39.6% |
+| DI range | 0.002–12.05 | 0.002–11.23 |
 
-<em>The study area</em>
-<p>
+The model is retrained on every run, so its variable importance, and with it the DI, moves slightly with package versions.
 
-<p>
-<img src="figures/fig_extended_area.jpg" width="500">
+<p align="center">
+  <img src="docs/assets/figures/fig_aoa_demo.jpg" width="750" alt="Demo output: SM prediction, DI and AOA on 5 February 2016">
+  <br><em>Demo output: predicted SM, DI and AOA on 5 February 2016; the boxes mark the two OzNet clusters.</em>
+</p>
 
-<em>The extended area</em>
-<p>
+## Reproduce the figures
 
-## The AOA concept
-
-The AOA concept (Meyer and Pebesma, 2021) serves as a tool to evaluate the spatial extent within which a ML model can be reliably applied. In spatial prediction studies, ML models are typically trained using spatially distributed data obtained from ground stations. However, the model needs to make prediction in new geographic areas, which may possess different feature combinations and relationships to those present in the model training data. 
-
-AOA delineates the area where the model can reliably apply relationships learned from training data, ensuring that the estimated cross-validation performance remains valid. This binary metric is determined using a dissimilarity index (DI), which quantifies how different a prediction location's characteristics are from training locations.
-
-DI values range from 0 to $\infty$, where:
-
-- `DI = 0` represents identical characteristics between prediction and training locations;
-- `DI = Q3 + 1.5 * IQR` represents the outlier-removed threshold (i.e., the upper whisker of a box plot), below which the prediction locations are considered sufficiently similar with the training locations (i.e., AOA = 1).
-
-<p>
-<img src="figures/fig_aoa_vioplot.jpg" width="500">
-
-<em>An illustration of DI and AOA</em>
-<p>
-
-## Demo
-
-A demonstration script with sample data is provided to illustrate the functionality of AOA. Make sure you are under the directory `OzNet_AOA`, then simply run:
-
-```
-Rscript 1_aoa_demo/demo.R
+```bash
+Rscript scripts/figures/fig10_di_and_aoa_maps.R           # one figure
+for f in scripts/figures/fig[0-9]*.R; do Rscript "$f"; done    # every scripted figure
 ```
 
-This minimal implementation demonstrates:
-1. Train a XGB model based on a 4-fold spatial cross-validation, and compute the trained dissimilarity index (TDI);
-2. Apply TDI to spatial predictor variables to determine AOA and DI;
-3. Visualise the spatial distribution of SM prediction, DI and AOA.
+Each script reads only `scripts/figures/source_data/` and `ancillary/`, and writes `scripts/figures/outputs/figNN_<name>.png`. Figures 1, 2 and 19 were arranged in PowerPoint, and their editable sources are the `.pptx` files. [`scripts/figures/README.md`](scripts/figures/README.md) lists the packages of each script, and [`scripts/figures/source_data/README.md`](scripts/figures/source_data/README.md) describes every data file.
 
-You should expect an output like this:
+| Fig. | What it shows | File in `scripts/figures/` |
+|---|---|---|
+| 1 | Study area: land cover, true-colour image, cropland, DEM and the two clusters | `fig01_study_area.pptx` |
+| 2 | Experimental design | `fig02_experimental_design.pptx` |
+| 3 | Binary determination of the AOA (RF, fourfold CV) | `fig03_aoa_illustration.R` |
+| 4 | MODIS against downscaled albedo, NDVI and LST at the stations | `fig04_downscaled_predictor_performance.R` |
+| 5 | MODIS and downscaled predictors on 2 April 2017 | `fig05_downscaled_predictor_examples.R` |
+| 6 | Fourfold spatial CV of RF and XGB | `fig06_boxplots_spatial_cv.R` |
+| 7 | Cross-cluster validation of RF and XGB | `fig07_boxplots_cross_cluster_validation.R` |
+| 8 | SHAP values of the six most important predictors | `fig08_shap_violin_plots.R` |
+| 9 | Spearman correlation of the 13 predictors | `fig09_predictor_correlation_matrix.R` |
+| 10 | Median DI and AOA, study area | `fig10_di_and_aoa_maps.R` |
+| 11 | Predicted SM on 1 February and 1 August 2017 | `fig11_spatial_sm_examples.R` |
+| 12 | Predictions against the HDAS field campaigns | `fig12_hdas_comparison.R` |
+| 13 | Time series against CosmOz and OzFlux, 2016–2019 | `fig13_time_series_cv_period.R` |
+| 14 | Time series against CosmOz and OzFlux, 2020–2021 | `fig14_time_series_test_period.R` |
+| 15 | Performance against SMAP L2, study area | `fig15_smap_performance_maps.R` |
+| 16 | Median DI and AOA, extended region (2019) | `fig16_di_and_aoa_maps_extended_area.R` |
+| 17 | Performance against SMAP L2, extended region (2019) | `fig17_smap_performance_maps_extended_area.R` |
+| 18 | Static covariates within and outside the AOA | `fig18_static_covariates_in_out_aoa.R` |
+| 19 | Extended region: land cover, cropland and DEM | `fig19_extended_area.pptx` |
 
-```
-DI:
-class       : SpatRaster 
-dimensions  : 1000, 1000, 1  (nrow, ncol, nlyr)
-resolution  : 0.001, 0.001  (x, y)
-extent      : 146, 147, -35.3, -34.3  (xmin, xmax, ymin, ymax)
-coord. ref. : lon/lat WGS 84 (EPSG:4326) 
-source(s)   : memory
-name        :           DI 
-min value   :  0.001927745 
-max value   : 12.045685165 
+## Workflow
 
-AOA:
-class       : SpatRaster 
-dimensions  : 1000, 1000, 1  (nrow, ncol, nlyr)
-resolution  : 0.001, 0.001  (x, y)
-extent      : 146, 147, -35.3, -34.3  (xmin, xmax, ymin, ymax)
-coord. ref. : lon/lat WGS 84 (EPSG:4326) 
-source(s)   : memory
-name        : AOA 
-min value   :   0 
-max value   :   1 
+<p align="center">
+  <img src="docs/assets/figures/fig_exp_design.jpg" width="750" alt="Experimental design (Fig. 2)">
+  <br><em>Experimental design (Fig. 2).</em>
+</p>
 
+| Stage | Scripts in `scripts/analysis/` | What it does |
+|---|---|---|
+| 1 Predictors | `step1.1_*`, `step1.2_*` | Process ANUClimate climate, CMRSET evapotranspiration and static soil and terrain layers; fuse MODIS with Landsat albedo and NDVI (ESTARFM) and LST (ubESTARFM) to 100 m |
+| 2 Models | `step2.1_*`, `step2.2_*` | Train RF and XGB under a fourfold spatial cross-validation (CV) and a cross-cluster (CC) design; predict daily 100 m SM |
+| 3 AOA | `step3.1_*`, `step3.2_*` | Compute the daily DI and AOA of each model and their summary maps |
+| 4 Evaluation | `step4.1_*` to `step4.3_*` | Compare predictions with CosmOz and OzFlux SM, HDAS field campaigns and SMAP L2 |
+| 5 Figure data | `step5.1_extract_figure_source_data.R` | Extract the source data of the scripted figures from the processing archive (not public) |
 
-Predictor Weights:
-         dem         awc     clay       silt       sand   lst_100m albedo_100m
-1 0.08307054 0.009389059 0.042892 0.06679434 0.02102157 0.03341171    0.145537
-  ndvi_100m    et_100m       tavg       vpd       srad       rain
-1 0.1774103 0.08794802 0.02423263 0.2397983 0.03552223 0.03297235
+The stage guide, with the inputs and outputs of every script, is in [`scripts/analysis/README.md`](scripts/analysis/README.md).
 
+## Data and archives
 
-AOA Threshold: 0.3445035
-```
+| Item | Where | Licence | Status |
+|---|---|---|---|
+| Demo inputs | [`ancillary/`](ancillary/) | Providers' licences, see [`ancillary/README.md`](ancillary/README.md) | In this repository |
+| Figure source data | [`scripts/figures/source_data/`](scripts/figures/source_data/) | MIT, with the code | In this repository |
+| Daily 100 m SM predictions, Yanco, 2016–2021 | CSIRO Data Access Portal, [doi:10.25919/dhxv-nz94](https://doi.org/10.25919/dhxv-nz94) | CC BY 4.0 | Archive of record |
+| Code | Zenodo, [doi:10.5281/zenodo.15290777](https://doi.org/10.5281/zenodo.15290777) | MIT | All versions; the DOI resolves to the latest |
 
-This will also generate a visualisation `fig_aoa_demo.jpg` in the directory `figures/`:
+## Citation
 
-<p>
-<img src="figures/fig_aoa_demo.jpg" width="750">
+### Journal article
 
-<em>The Spatial distribution of SM prediction, DI and AOA</em>
-<p>
+Please cite the article when you use this repository:
 
-## Experimental scripts
+> Y. Yu, B. P. Malone, L. J. Renzullo, C. A. Burton, S. Tian, R. D. Searle, T. F. A. Bishop and J. P. Walker, "Spatial soil moisture prediction from in situ data upscaled to Landsat footprint: Assessing area of applicability of machine learning models," *IEEE Transactions on Geoscience and Remote Sensing*, vol. 63, pp. 1–19, 2025, doi: [10.1109/TGRS.2025.3565818](https://doi.org/10.1109/TGRS.2025.3565818).
 
-These scripts describe the experimental design implemented in the paper. These scripts are categorised by:
-
-1. Spatiotemporal fusion of multi-resolution predictor variables to generate downscaled data;
-2. Spatial SM prediction using clustered SM data from 28 in-situ stations, with different spatial cross-validation strategies;
-3. Assessment of AOA of two ML models, representing the spatial extent within which the ML models can be reliably applied;
-4. Evaluations against multiple independent SM observations from field campaigns, different networks, and satellite retrievals.
-
-Due to computational requirements and data dependencies, these scripts are provided for reference purposes only and are not directly executable. They serve as a methodological blueprint for implementing the approach in other contexts or with alternative datasets.
-
-<p>
-<img src="figures/fig_exp_design.jpg" width="750">
-
-<em>Experimental design</em>
-<p>
-
-## Figure scripts
-
-This directory provides the scripts to reproduce figures in the article. With the absence of input data, they are also not runnable and for reference purposes only though. The refactored scripts use one script per figure. Their numeric prefixes follow the main-text figure numbers in the article, so `4_*.R` corresponds to Fig. 4, `5_*.R` to Fig. 5, and so on.
-
-Note: Only figures with recoverable archive sources were produced. The current set covers Figs. 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, and 18.
-
-## Permalink
-
-The experimental data to support reproducible research is publicly available from the CSIRO Data Access Portal (https://doi.org/102.100.100/705658).
-
-This repository has a permalink registered at [Zenodo](https://doi.org/10.5281/zenodo.15290777).
-
-## How to cite
-
-```
-@article{YU2025_OzNet_AOA,
-  author = {Yi Yu and Brendan P. Malone and Luigi J. Renzullo and Chad A. Burton and Siyuan Tian and Ross D. Searle and Thomas F. A. Bishop and Jeffrey P. Walker},
-  title = {Spatial soil moisture prediction from in situ data upscaled to Landsat footprint: Assessing area of applicability of machine learning models},
+```bibtex
+@article{Yu2025_OzNet_AOA,
+  author  = {Yi Yu and Brendan P. Malone and Luigi J. Renzullo and Chad A. Burton and Siyuan Tian and Ross D. Searle and Thomas F. A. Bishop and Jeffrey P. Walker},
+  title   = {Spatial Soil Moisture Prediction From In Situ Data Upscaled to Landsat Footprint: Assessing Area of Applicability of Machine Learning Models},
   journal = {IEEE Transactions on Geoscience and Remote Sensing},
-  volume = {63},
-  pages = {1-19},
-  year = {2025},
-  doi = {10.1109/TGRS.2025.3565818}
+  volume  = {63},
+  pages   = {1--19},
+  year    = {2025},
+  doi     = {10.1109/TGRS.2025.3565818}
 }
 ```
 
-## Conference paper
+### Conference paper
 
-Yu, Y., Malone, B. P. and Renzullo, L. J., 2024. Empirical upscaling of point-scale soil moisture measurements for spatial evaluation of model simulations and satellite retrievals, *2024 IEEE International Geoscience and Remote Sensing Symposium (IGARSS 2024), Athens, Greece, 7–12 July*, 11496–11501. https://doi.org/10.1109/IGARSS53475.2024.10642763
+The upscaling approach was first presented at IGARSS 2024:
+
+> Y. Yu, B. P. Malone and L. J. Renzullo, "Empirical upscaling of point-scale soil moisture measurements for spatial evaluation of model simulations and satellite retrievals," in *IGARSS 2024 – 2024 IEEE International Geoscience and Remote Sensing Symposium*, Athens, Greece, 2024, pp. 11496–11501, doi: [10.1109/IGARSS53475.2024.10642763](https://doi.org/10.1109/IGARSS53475.2024.10642763).
+
+```bibtex
+@inproceedings{Yu2024_IGARSS,
+  author    = {Yi Yu and Brendan P. Malone and Luigi J. Renzullo},
+  title     = {Empirical Upscaling of Point-Scale Soil Moisture Measurements for Spatial Evaluation of Model Simulations and Satellite Retrievals},
+  booktitle = {IGARSS 2024 - 2024 IEEE International Geoscience and Remote Sensing Symposium},
+  address   = {Athens, Greece},
+  pages     = {11496--11501},
+  year      = {2024},
+  doi       = {10.1109/IGARSS53475.2024.10642763}
+}
+```
 
 ## References
 
-Crow, W. T., Berg, A. A., Cosh, M. H., Loew, A., Mohanty, B. P., Panciera, R., de Rosnay, P., Ryu, D., Walker, J. P., 2012. Upscaling sparse ground-based soil moisture observations for the validation of coarse-resolution satellite soil moisture products. *Reviews of Geophysics, 50*. https://doi.org/10.1029/2011rg000372
+- Crow, W. T., Berg, A. A., Cosh, M. H., Loew, A., Mohanty, B. P., Panciera, R., de Rosnay, P., Ryu, D. and Walker, J. P., 2012. Upscaling sparse ground-based soil moisture observations for the validation of coarse-resolution satellite soil moisture products. *Reviews of Geophysics*, 50(2). https://doi.org/10.1029/2011RG000372
+- Meyer, H. and Pebesma, E., 2021. Predicting into unknown space? Estimating the area of applicability of spatial prediction models. *Methods in Ecology and Evolution*, 12(9), 1620–1633. https://doi.org/10.1111/2041-210X.13650
 
-Meyer, H., and Pebesma, E., 2021. Predicting into unknown space? Estimating the area of applicability of spatial prediction models. *Methods in Ecology and Evolution, 12(9)*, 1620-1633. https://doi.org/10.1111/2041-210X.13650
+## Licence
+
+The code and the figure source data are released under the [MIT licence](LICENSE). The article and its figures are published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The bundled inputs in `ancillary/` keep the licences of their providers.

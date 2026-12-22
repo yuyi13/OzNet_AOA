@@ -1,0 +1,95 @@
+cff-version: 1.2.0
+message: "If you use this repository, please cite the journal article listed under preferred-citation."
+title: "OzNet_AOA: companion code for assessing the area of applicability of machine learning models for spatial soil moisture prediction"
+type: software
+authors:
+  - family-names: Yu
+    given-names: Yi
+    orcid: "https://orcid.org/0000-0002-1140-2713"
+repository-code: "https://github.com/yuyi13/OzNet_AOA"
+doi: "10.5281/zenodo.15290777"
+license: MIT
+keywords:
+  - soil moisture
+  - area of applicability
+  - machine learning
+  - upscaling
+  - remote sensing
+  - OzNet
+preferred-citation:
+  type: article
+  title: "Spatial Soil Moisture Prediction From In Situ Data Upscaled to Landsat Footprint: Assessing Area of Applicability of Machine Learning Models"
+  authors:
+    - family-names: Yu
+      given-names: Yi
+      orcid: "https://orcid.org/0000-0002-1140-2713"
+    - family-names: Malone
+      given-names: Brendan P.
+      orcid: "https://orcid.org/0000-0002-0473-8518"
+    - family-names: Renzullo
+      given-names: Luigi J.
+      orcid: "https://orcid.org/0000-0003-3056-4109"
+    - family-names: Burton
+      given-names: Chad A.
+      orcid: "https://orcid.org/0000-0003-3048-8484"
+    - family-names: Tian
+      given-names: Siyuan
+      orcid: "https://orcid.org/0000-0002-7688-0249"
+    - family-names: Searle
+      given-names: Ross D.
+      orcid: "https://orcid.org/0000-0003-0256-1496"
+    - family-names: Bishop
+      given-names: Thomas F. A.
+      orcid: "https://orcid.org/0000-0002-6723-7323"
+    - family-names: Walker
+      given-names: Jeffrey P.
+      orcid: "https://orcid.org/0000-0002-4817-2712"
+  journal: "IEEE Transactions on Geoscience and Remote Sensing"
+  volume: 63
+  start: 1
+  end: 19
+  year: 2025
+  doi: "10.1109/TGRS.2025.3565818"
+references:
+  - type: conference-paper
+    title: "Empirical Upscaling of Point-Scale Soil Moisture Measurements for Spatial Evaluation of Model Simulations and Satellite Retrievals"
+    authors:
+      - family-names: Yu
+        given-names: Yi
+      - family-names: Malone
+        given-names: Brendan P.
+      - family-names: Renzullo
+        given-names: Luigi J.
+    collection-title: "IGARSS 2024 - 2024 IEEE International Geoscience and Remote Sensing Symposium"
+    conference:
+      name: "IEEE International Geoscience and Remote Sensing Symposium (IGARSS 2024)"
+      city: Athens
+      country: GR
+    start: 11496
+    end: 11501
+    year: 2024
+    doi: "10.1109/IGARSS53475.2024.10642763"
+  - type: data
+    title: "Daily 100 m near-surface soil moisture prediction from in-situ data upscaled to Landsat footprint in the Yanco agricultural region during 2016-2021"
+    authors:
+      - family-names: Yu
+        given-names: Yi
+      - family-names: Malone
+        given-names: Brendan
+      - family-names: Renzullo
+        given-names: Luigi
+      - family-names: Burton
+        given-names: Chad
+      - family-names: Tian
+        given-names: Siyuan
+      - family-names: Searle
+        given-names: Ross
+      - family-names: Bishop
+        given-names: Thomas
+      - family-names: Walker
+        given-names: Jeffrey
+    publisher:
+      name: CSIRO
+    year: 2025
+    license: CC-BY-4.0
+    doi: "10.25919/dhxv-nz94"
