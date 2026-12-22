@@ -1,0 +1,8 @@
+# Generated files: every script writes only into an outputs/ folder beside it
+**/outputs/
+
+# R and system leftovers
+.Rhistory
+.RData
+.Rproj.user/
+.DS_Store
