@@ -107,7 +107,7 @@ Each script reads only `scripts/figures/source_data/` and `ancillary/`, and writ
 ## Workflow
 
 <p align="center">
-  <img src="docs/assets/figures/fig_exp_design.jpg" width="750" alt="Experimental design (Fig. 2)">
+  <img src="docs/assets/figures/fig02_experimental_design.png" width="750" alt="Experimental design (Fig. 2)">
   <br><em>Experimental design (Fig. 2).</em>
 </p>
 
