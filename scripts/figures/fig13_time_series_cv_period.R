@@ -1,149 +1,198 @@
 #!/usr/bin/env Rscript
-# Script: 13_time_series_cv_period.R
-# Objective: Reproduce Fig. 13 showing CV-period time series for RF and XGB against CosmOz and OzFlux.
-# Author: Yi Yu; refactored by OpenAI Codex
+# Script: fig13_time_series_cv_period.R
+# Objective: Reproduce Fig. 13 of Yu et al. (2025): daily wetness predicted by the RF and XGB models (CV and CC) against the CosmOz and OzFlux records with rainfall in the cross-validation period (2016-2019), with the bias, ubRMSE and R of each prediction.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-04-06
-# Last updated: 2026-04-07
-# Inputs: Extracted time-series CSVs plus trained RF/XGB caret models under OZNET_AOA_DATA_ROOT.
-# Outputs: 3_figure_scripts/generated/fig_13_time_series_cv_period.png
-# Usage: Rscript 3_figure_scripts/13_time_series_cv_period.R
-# Dependencies: caret, randomForest, xgboost
+# Last updated: 2026-12-21
+# Inputs: scripts/figures/source_data/fig13_fig14_cosmoz_ozflux_wetness.csv
+# Outputs: scripts/figures/outputs/fig13_time_series_cv_period.png
+# Usage: Rscript scripts/figures/fig13_time_series_cv_period.R
+# Dependencies: base R
+# Plotting adapted from the original analysis code: 0_code/9_figures_additional_rf.R (processing archive).
 
-script_args <- commandArgs(trailingOnly = FALSE)
-script_file <- sub("^--file=", "", script_args[grep("^--file=", script_args)][1])
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
 source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-library(caret)
-library(randomForest)
-library(xgboost)
+# Period shown in this figure.
+PERIOD_START <- as.Date("2016-01-01")
+PERIOD_END   <- as.Date("2019-12-31")
+OUTPUT_NAME  <- "fig13_time_series_cv_period.png"
 
-predict_wetness <- function(model_object, predictors_df) {
-  normalise_min_max(as.numeric(predict(model_object, newdata = predictors_df)))
+# Device geometry in pixels. The four 4000 x 800 panels keep the size of the
+# original PNG, so that the original text sizes and line widths apply
+# unchanged; the strips hold the axis titles added in PowerPoint.
+PANEL_WIDTH   <- 4000
+PANEL_HEIGHT  <- 800
+LEFT_STRIP    <- 80
+RIGHT_STRIP   <- 96
+BOTTOM_STRIP  <- 60
+DEVICE_WIDTH  <- LEFT_STRIP + PANEL_WIDTH + RIGHT_STRIP
+DEVICE_HEIGHT <- 4 * PANEL_HEIGHT + BOTTOM_STRIP
+
+# NEJM colours with 80% opacity, as in the original code: red and orange for
+# RF (CV, CC), purple and yellow for XGB (CV, CC).
+LINE_COLOURS <- list(
+  rf  = grDevices::adjustcolor(NEJM_COLOURS[c("red", "orange")], alpha.f = 0.8),
+  xgb = grDevices::adjustcolor(NEJM_COLOURS[c("purple", "yellow")], alpha.f = 0.8)
+)
+
+# Place the next plot in a box given in device pixels from the top-left
+# corner of the figure. The base text size is set first because the margins
+# are given in lines of text, whose height scales with it.
+set_region <- function(left, right, top, bottom, mar = c(0, 0, 0, 0), cex = 1) {
+  par(cex = cex)
+  par(
+    fig = c(left / DEVICE_WIDTH, right / DEVICE_WIDTH, 1 - bottom / DEVICE_HEIGHT, 1 - top / DEVICE_HEIGHT),
+    mar = mar,
+    new = TRUE
+  )
 }
 
-load_network_series <- function(data_root, network_name) {
-  csv_path <- file.path(data_root, "2_extracted_timeseries", paste0(network_name, "_Yanco_extracted_data.csv"))
-  sm_df    <- read.csv(csv_path)
-
-  if (network_name == "OzFlux") {
-    sm_df$insitu_sm <- normalise_min_max(sm_df$insitu_sm)
-  }
-
-  sm_df
+# Draw a text label in a box given in device pixels; cex is absolute here.
+draw_label <- function(text, left, right, top, bottom, srt = 0, cex = 5.9) {
+  set_region(left, right, top, bottom)
+  plot.new()
+  plot.window(xlim = c(0, 1), ylim = c(0, 1), xaxs = "i", yaxs = "i")
+  text(0.5, 0.5, labels = text, srt = srt, cex = cex, xpd = NA)
 }
 
-prepare_predictions <- function(sm_df, rf_model_cv, rf_model_cc, xgb_model_cv, xgb_model_cc) {
-  complete_idx  <- which(stats::complete.cases(sm_df))
-  predictor_idx <- c(5:9, 13:20)
-
-  sm_df$rf_cv <- sm_df$rf_cc <- sm_df$xgb_cv <- sm_df$xgb_cc <- NA_real_
-
-  if (length(complete_idx) > 0) {
-    predictors_df <- sm_df[complete_idx, predictor_idx]
-
-    sm_df$rf_cv[complete_idx]  <- predict_wetness(rf_model_cv, predictors_df)
-    sm_df$rf_cc[complete_idx]  <- predict_wetness(rf_model_cc, predictors_df)
-    sm_df$xgb_cv[complete_idx] <- predict_wetness(xgb_model_cv, predictors_df)
-    sm_df$xgb_cc[complete_idx] <- predict_wetness(xgb_model_cc, predictors_df)
-  }
-
-  sm_df
+# Bias, ubRMSE and R of one wetness prediction against the in situ wetness,
+# formatted as printed on the figure.
+format_metrics <- function(predicted, observed) {
+  difference <- predicted - observed
+  paste0(
+    "Bias = ", round(mean(difference), 2),
+    ", ubRMSE = ", round(stats::sd(difference), 2),
+    ", R = ", round(stats::cor(predicted, observed), 2)
+  )
 }
 
-plot_time_series_panel <- function(sm_df, date_range, network_label, model_label, cv_col, cc_col, colors, panel_tag) {
-  selected_idx                  <- which(as.Date(sm_df$time) %in% date_range)
-  rain_series                   <- sm_df$rain[selected_idx]
-  rain_series[rain_series == 0] <- NA
+# Draw one panel: rainfall bars on the right axis, the CV and CC wetness of
+# one model and the in situ wetness on the left axis, the panel label and the
+# metrics. Metrics use the days on which every series of the site exists, as
+# in the original code.
+draw_panel <- function(site_df, model, panel_label, show_key) {
+  time_values <- as.POSIXct(site_df$date, tz = "UTC")
+  rain_values <- site_df$rain_mm
+  cv_column   <- paste0(model, "_cv_wetness")
+  cc_column   <- paste0(model, "_cc_wetness")
+  colours     <- LINE_COLOURS[[model]]
 
+  # Days without rain are left out of the bar chart.
+  rain_values[rain_values == 0] <- NA
   plot(
-    as.POSIXct(sm_df$time[selected_idx]),
-    rain_series,
+    time_values, rain_values,
     type = "h",
     axes = FALSE,
-    col  = "grey80",
-    lwd  = 4,
+    col  = "lightgrey",
+    lwd  = 6,
     xlab = "",
     ylab = ""
   )
-  axis(side = 4, cex.axis = 1.1)
+  axis(4, at = pretty(range(rain_values, na.rm = TRUE)), cex.axis = 2.5)
 
   par(new = TRUE)
   plot(
-    as.POSIXct(sm_df$time[selected_idx]),
-    sm_df[[cv_col]][selected_idx],
+    time_values, site_df[[cv_column]],
     type = "l",
-    col  = colors[1],
+    col  = colours[1],
+    lwd  = 6,
     ylim = c(0, 1.1),
-    lwd  = 2.5,
+    xaxt = "n",
+    yaxt = "n",
     xlab = "",
-    ylab = "Wetness"
+    ylab = ""
   )
-  lines(as.POSIXct(sm_df$time[selected_idx]), sm_df[[cc_col]][selected_idx], col = colors[2], lwd = 2.5)
-  lines(as.POSIXct(sm_df$time[selected_idx]), sm_df$insitu_sm[selected_idx], col = "black", lwd = 2.5)
+  lines(time_values, site_df[[cc_column]], col = colours[2], lwd = 6)
+  lines(time_values, site_df$insitu_wetness, lwd = 6)
 
-  legend(
-    "topleft",
-    legend = paste0("(", panel_tag, ") ", network_label, " (", model_label, ")"),
-    bty    = "n"
+  # Yearly ticks labelled with the year, as in the paper (recent R versions
+  # would choose half-yearly ticks for the two-year test period).
+  year_starts <- seq(
+    as.POSIXct(paste0(format(PERIOD_START, "%Y"), "-01-01"), tz = "UTC"),
+    as.POSIXct(paste0(as.integer(format(PERIOD_END, "%Y")) + 1, "-01-01"), tz = "UTC"),
+    by = "year"
+  )
+  axis.POSIXct(1, at = year_starts, format = "%Y", cex.axis = 2.5)
+
+  # Ticks every 0.2 with labels every 0.4: the original axis dropped every
+  # other label because they overlapped at this text size.
+  axis(2, at = seq(0, 1, by = 0.2), labels = FALSE)
+  axis(
+    2,
+    at       = seq(0, 0.8, by = 0.4),
+    labels   = format(seq(0, 0.8, by = 0.4), nsmall = 1),
+    tick     = FALSE,
+    cex.axis = 2.5
   )
 
-  metrics_df <- sm_df[selected_idx, c("insitu_sm", cv_col, cc_col)]
-  metrics_df <- metrics_df[stats::complete.cases(metrics_df), ]
+  legend("topleft", legend = panel_label, bty = "n", cex = 2.5)
 
-  cv_metrics <- c(
-    mean(metrics_df[[cv_col]] - metrics_df$insitu_sm),
-    stats::sd(metrics_df[[cv_col]] - metrics_df$insitu_sm),
-    stats::cor(metrics_df[[cv_col]], metrics_df$insitu_sm)
-  )
-  cc_metrics <- c(
-    mean(metrics_df[[cc_col]] - metrics_df$insitu_sm),
-    stats::sd(metrics_df[[cc_col]] - metrics_df$insitu_sm),
-    stats::cor(metrics_df[[cc_col]], metrics_df$insitu_sm)
-  )
-
+  metric_columns <- c("insitu_wetness", "rf_cv_wetness", "rf_cc_wetness", "xgb_cv_wetness", "xgb_cc_wetness")
+  metric_df      <- site_df[stats::complete.cases(site_df[, metric_columns]), ]
   legend(
     "top",
     legend = c(
-      paste0("CV: Bias = ", round(cv_metrics[1], 2), ", ubRMSE = ", round(cv_metrics[2], 2), ", R = ", round(cv_metrics[3], 2)),
-      paste0("CC: Bias = ", round(cc_metrics[1], 2), ", ubRMSE = ", round(cc_metrics[2], 2), ", R = ", round(cc_metrics[3], 2))
+      paste0("Cross-validation: ", format_metrics(metric_df[[cv_column]], metric_df$insitu_wetness)),
+      paste0("Cross-cluster: ", format_metrics(metric_df[[cc_column]], metric_df$insitu_wetness))
     ),
-    col    = colors,
-    lty    = 1,
+    pch    = 15,
+    col    = colours,
     bty    = "n",
-    cex    = 0.85
+    cex    = 2.5
   )
+
+  # Key to the in situ line and the rainfall bars (last panel only).
+  if (show_key) {
+    legend(
+      "topright",
+      legend     = c("In-situ", "Rainfall"),
+      pch        = 15,
+      col        = c("black", "lightgrey"),
+      bty        = "n",
+      cex        = 2.5,
+      horiz      = TRUE,
+      text.width = c(strwidth("In-situ", cex = 2.5) * 1.6, strwidth("Rainfall", cex = 2.5))
+    )
+  }
 }
 
-data_root    <- get_data_root()
-rf_model_cv  <- readRDS(file.path(data_root, "3_model_fitting", "caret", "rf_model_caret_4fold_spatial_cv.rds"))
-rf_model_cc  <- readRDS(file.path(data_root, "3_model_fitting", "caret", "rf_model_caret_cross_cluster.rds"))
-xgb_model_cv <- readRDS(file.path(data_root, "3_model_fitting", "caret", "xgb_model_caret_4fold_spatial_cv.rds"))
-xgb_model_cc <- readRDS(file.path(data_root, "3_model_fitting", "caret", "xgb_model_caret_cross_cluster.rds"))
-cv_dates     <- seq(as.Date("2016-01-01"), as.Date("2019-12-31"), by = "day")
+# Daily series of both sites, restricted to the period of this figure.
+series_df <- utils::read.csv(source_data_path("fig13_fig14_cosmoz_ozflux_wetness.csv"))
+in_period <- as.Date(series_df$date) >= PERIOD_START & as.Date(series_df$date) <= PERIOD_END
+series_df <- series_df[in_period, ]
 
-cosmoz_df <- prepare_predictions(
-  load_network_series(data_root, "CosmOz"),
-  rf_model_cv,
-  rf_model_cc,
-  xgb_model_cv,
-  xgb_model_cc
-)
-ozflux_df <- prepare_predictions(
-  load_network_series(data_root, "OzFlux"),
-  rf_model_cv,
-  rf_model_cc,
-  xgb_model_cv,
-  xgb_model_cc
+panel_specs <- data.frame(
+  network = c("CosmOz", "CosmOz", "OzFlux", "OzFlux"),
+  model   = c("rf", "xgb", "rf", "xgb"),
+  label   = c("(a) CosmOz (RF)", "(b) CosmOz (XGB)", "(c) OzFlux (RF)", "(d) OzFlux (XGB)")
 )
 
-open_png("fig_13_time_series_cv_period.png", width = 4000, height = 3200, pointsize = 16)
-layout(matrix(seq_len(4), nrow = 4))
-par(mar = c(3, 3, 0.5, 2.8))
+draw_figure <- function() {
+  plot.new()
 
-plot_time_series_panel(cosmoz_df, cv_dates, "CosmOz", "RF", "rf_cv", "rf_cc", c("#4c78a8", "#72b7b2"), "a")
-plot_time_series_panel(cosmoz_df, cv_dates, "CosmOz", "XGB", "xgb_cv", "xgb_cc", c("#f58518", "#e45756"), "b")
-plot_time_series_panel(ozflux_df, cv_dates, "OzFlux", "RF", "rf_cv", "rf_cc", c("#4c78a8", "#72b7b2"), "c")
-plot_time_series_panel(ozflux_df, cv_dates, "OzFlux", "XGB", "xgb_cv", "xgb_cc", c("#f58518", "#e45756"), "d")
+  for (panel_index in seq_len(nrow(panel_specs))) {
+    panel_top <- (panel_index - 1) * PANEL_HEIGHT
+    site_df   <- series_df[series_df$network == panel_specs$network[panel_index], ]
 
-dev.off()
+    # Original panel margins and base text size (par(cex = 2)).
+    set_region(
+      LEFT_STRIP, LEFT_STRIP + PANEL_WIDTH, panel_top, panel_top + PANEL_HEIGHT,
+      mar = c(2.5, 3, 0.5, 2.5),
+      cex = 2
+    )
+    draw_panel(
+      site_df,
+      panel_specs$model[panel_index],
+      panel_specs$label[panel_index],
+      show_key = panel_index == nrow(panel_specs)
+    )
+  }
 
+  # Axis titles shared by the four panels.
+  draw_label("Normalised SM", 0, LEFT_STRIP, 0, 4 * PANEL_HEIGHT, srt = 90)
+  draw_label("Rainfall (mm)", DEVICE_WIDTH - RIGHT_STRIP, DEVICE_WIDTH, 0, 4 * PANEL_HEIGHT, srt = 90)
+  draw_label("Time", LEFT_STRIP, LEFT_STRIP + PANEL_WIDTH, 4 * PANEL_HEIGHT, DEVICE_HEIGHT)
+}
+
+save_png(OUTPUT_NAME, width = DEVICE_WIDTH, height = DEVICE_HEIGHT, draw = draw_figure)

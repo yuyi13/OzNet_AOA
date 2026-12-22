@@ -1,173 +1,239 @@
 #!/usr/bin/env Rscript
-# Script: 15_smap_performance_maps.R
-# Objective: Reproduce Fig. 15 showing SMAP-based bias, ubRMSE, and R maps for RF and XGB in CV and test periods.
-# Author: Yi Yu; refactored by OpenAI Codex
+# Script: fig15_smap_performance_maps.R
+# Objective: Reproduce Fig. 15 of Yu et al. (2025): maps of the bias, ubRMSE and R of the RF and XGB soil moisture against SMAP L2 at 0.1 degree over the study area and clusters A and B, for the cross-validation (2016-2019) and test (2020-2021) periods, with the AOA of the CV models hatched.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-04-06
-# Last updated: 2026-04-07
-# Inputs: RF/XGB SMAP evaluation NetCDF files plus study-area AOA rasters under OZNET_AOA_DATA_ROOT.
-# Outputs: 3_figure_scripts/generated/fig_15_smap_performance_maps.png
-# Usage: Rscript 3_figure_scripts/15_smap_performance_maps.R
-# Dependencies: raster
+# Last updated: 2026-12-21
+# Inputs: scripts/figures/source_data/fig15_smap_metrics_study_area_10km.tif, fig15_smap_metrics_cluster_a_1km.tif, fig15_smap_metrics_cluster_b_1km.tif, fig15_aoa_outline_cv_1km.geojson
+# Outputs: scripts/figures/outputs/fig15_smap_performance_maps.png
+# Usage: Rscript scripts/figures/fig15_smap_performance_maps.R
+# Dependencies: R packages terra, pals
+# Plotting adapted from the original analysis code: 0_code/9_figures_additional_rf.R (processing archive).
 
-script_args <- commandArgs(trailingOnly = FALSE)
-script_file <- sub("^--file=", "", script_args[grep("^--file=", script_args)][1])
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
 source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-library(raster)
+# Device and grid geometry in pixels. The 6 x 6 map grid keeps the 400 pixel
+# panels of the original PNG, so that the original text sizes, line widths
+# and hatch density apply unchanged; the strips around it hold the labels and
+# colour bars that were added in PowerPoint for the paper.
+PANEL_SIZE    <- 400
+LEFT_STRIP    <- 64
+RIGHT_STRIP   <- 64
+TOP_STRIP     <- 64
+BOTTOM_STRIP  <- 156
+DEVICE_WIDTH  <- LEFT_STRIP + 6 * PANEL_SIZE + RIGHT_STRIP
+DEVICE_HEIGHT <- TOP_STRIP + 6 * PANEL_SIZE + BOTTOM_STRIP
 
-get_aoa_outline <- function(model_name, data_root) {
-  aoa_raster <- raster(
-    file.path(data_root, "6_aoa_metrics", "study_area", paste0("aoa_major_", model_name, "_spatial_cv.tif"))
+# Original base text size: layout() with more than two rows sets cex = 0.66.
+BASE_CEX <- 0.66
+
+# Colour scales and limits of the original plotting code (pals::coolwarm,
+# the SMcolours ramp of the original graphics helper, pals::viridis); values
+# beyond the limits are drawn in the end colours.
+METRIC_SCALES <- list(
+  bias   = list(zlim = c(-0.08, 0.08), colours = pals::coolwarm(64)),
+  ubrmse = list(zlim = c(0, 0.15), colours = grDevices::colorRampPalette(
+    c("white", "peru", "orange", "yellow", "forestgreen", "deepskyblue", "navy", "black")
+  )(64)),
+  r      = list(zlim = c(0, 1), colours = pals::viridis(64))
+)
+
+# Place the next plot in a box given in device pixels from the top-left
+# corner of the figure. The base text size is set first because the margins
+# are given in lines of text, whose height scales with it.
+set_region <- function(left, right, top, bottom, mar = c(0, 0, 0, 0), cex = 1) {
+  par(cex = cex)
+  par(
+    fig = c(left / DEVICE_WIDTH, right / DEVICE_WIDTH, 1 - bottom / DEVICE_HEIGHT, 1 - top / DEVICE_HEIGHT),
+    mar = mar,
+    new = TRUE
   )
-  aoa_raster[aoa_raster == 0] <- NA
-  aoa_raster                  <- aggregate(aoa_raster, fact = 10, fun = max, na.rm = TRUE)
-  rasterToPolygons(aoa_raster, fun = function(x) { x == 1 }, dissolve = TRUE)
 }
 
-plot_metric_panel <- function(metric_raster, zlim, palette_values, panel_tag, add_boxes = FALSE, aoa_outline = NULL) {
-  plot(
-    metric_raster,
-    legend = FALSE,
-    axes   = FALSE,
-    box    = FALSE,
-    zlim   = zlim,
-    col    = palette_values
+# Draw a text label in a box given in device pixels (column titles, row
+# labels and period labels); cex is absolute here.
+draw_label <- function(text, left, right, top, bottom, srt = 0, cex = 4.6) {
+  set_region(left, right, top, bottom)
+  plot.new()
+  plot.window(xlim = c(0, 1), ylim = c(0, 1), xaxs = "i", yaxs = "i")
+  text(0.5, 0.5, labels = text, srt = srt, cex = cex, xpd = NA)
+}
+
+# Clamp a metric to its colour-bar limits, as the original code did before
+# plotting and before computing the printed median.
+clamp_metric <- function(values, metric) {
+  zlim                     <- METRIC_SCALES[[metric]]$zlim
+  values[values < zlim[1]] <- zlim[1]
+  values[values > zlim[2]] <- zlim[2]
+  values
+}
+
+# Draw one metric map with its panel letter and median. The grid fills the
+# panel (no aspect correction), as raster::image() did in the original code.
+draw_metric_panel <- function(metric_layer, metric, panel_letter, aoa_outline = NULL) {
+  metric_values <- clamp_metric(terra::values(metric_layer, mat = FALSE), metric)
+  metric_matrix <- matrix(metric_values, nrow = terra::nrow(metric_layer), byrow = TRUE)
+  x_centres     <- terra::xFromCol(metric_layer, seq_len(terra::ncol(metric_layer)))
+  y_centres     <- terra::yFromRow(metric_layer, rev(seq_len(terra::nrow(metric_layer))))
+
+  graphics::image(
+    x         = x_centres,
+    y         = y_centres,
+    z         = t(metric_matrix[rev(seq_len(nrow(metric_matrix))), , drop = FALSE]),
+    zlim      = METRIC_SCALES[[metric]]$zlim,
+    col       = METRIC_SCALES[[metric]]$colours,
+    useRaster = TRUE,
+    xaxt      = "n",
+    yaxt      = "n",
+    xlab      = "",
+    ylab      = ""
   )
-  add_panel_tag(panel_tag, cex = 0.9)
 
-  median_value <- round(stats::median(getValues(metric_raster), na.rm = TRUE), 2)
-  legend("bottomleft", legend = paste0("Median: ", median_value), bty = "n", cex = 0.8)
-
-  if (add_boxes) {
-    rect(146.06, -34.77, 146.16, -34.67, border = "black", lwd = 1.5)
-    rect(146.25, -35.02, 146.35, -34.92, border = "black", lwd = 1.5)
+  # The study-area panels carry the cluster boxes and the hatched AOA.
+  if (!is.null(aoa_outline)) {
+    draw_cluster_boxes(lwd = 3)
   }
+
+  median_value <- round(stats::median(metric_values, na.rm = TRUE), 2)
+  legend(
+    "topleft",
+    legend = paste0("(", panel_letter, ") Median: ", median_value),
+    cex    = 4.8,
+    bty    = "n"
+  )
 
   if (!is.null(aoa_outline)) {
-    plot(aoa_outline, add = TRUE, border = "black", lwd = 1.2, lty = 2)
+    terra::plot(aoa_outline, add = TRUE, lwd = 1.5, density = 5, angle = 45, lty = 2)
   }
 }
 
-data_root        <- get_data_root()
-smap_dir         <- file.path(data_root, "7_evaluations", "smap_pixelwise")
-cluster_a_extent <- extent(146.06, 146.16, -34.77, -34.67)
-cluster_b_extent <- extent(146.25, 146.35, -35.02, -34.92)
-yanco_template   <- raster(
-  ext = extent(146, 147, -35.3, -34.3),
-  res = 0.01,
-  crs = "+proj=longlat +datum=WGS84 +no_defs"
+# Draw one horizontal colour bar with its title, ticks and labels in a box
+# given in device pixels; text sizes are absolute here. The bar spans y from
+# 0 to 1, so text offsets are given in bar heights.
+draw_colour_bar <- function(metric, title, tick_at, tick_labels, left, right, top, bottom) {
+  colours <- METRIC_SCALES[[metric]]$colours
+  zlim    <- METRIC_SCALES[[metric]]$zlim
+  breaks  <- seq(zlim[1], zlim[2], length.out = length(colours) + 1)
+
+  set_region(left, right, top, bottom)
+  plot.new()
+  plot.window(xlim = zlim, ylim = c(0, 1), xaxs = "i", yaxs = "i")
+  rect(breaks[-length(breaks)], 0, breaks[-1], 1, col = colours, border = NA)
+  box(lwd = 1, col = "grey40")
+  axis(1, at = tick_at, labels = FALSE, tcl = -0.35, lwd = 0, lwd.ticks = 1.5)
+
+  # Labels are written one by one with text(), because axis() would drop
+  # labels that it judges too close together.
+  labelled <- tick_labels != ""
+  text(tick_at[labelled], -1.1, labels = tick_labels[labelled], adj = c(0.5, 1), cex = 3.5, xpd = NA)
+  text(mean(zlim), 1.9, labels = title, adj = c(0.5, 0), cex = 4.6, xpd = NA)
+}
+
+study_metrics   <- terra::rast(source_data_path("fig15_smap_metrics_study_area_10km.tif"))
+cluster_metrics <- list(
+  cluster_a = terra::rast(source_data_path("fig15_smap_metrics_cluster_a_1km.tif")),
+  cluster_b = terra::rast(source_data_path("fig15_smap_metrics_cluster_b_1km.tif"))
 )
-panel_tags      <- c(letters, paste0("a", letters[1:10]))
-rf_aoa_outline  <- get_aoa_outline("rf", data_root)
-xgb_aoa_outline <- get_aoa_outline("xgb", data_root)
+aoa_outlines <- terra::vect(source_data_path("fig15_aoa_outline_cv_1km.geojson"))
 
-open_png("fig_15_smap_performance_maps.png", width = 2400, height = 2400, pointsize = 14)
-layout(matrix(seq_len(36), nrow = 6, byrow = TRUE))
-par(mar = c(0.5, 0.5, 0.5, 0.5))
+panel_letters <- c(letters, paste0("a", letters[seq_len(10)]))
+period_tags   <- c("cv_period", "test_period")
+region_names  <- c("study_area", "cluster_a", "cluster_b")
+region_labels <- c("Study area", "Cluster A", "Cluster B")
+column_models <- rep(c("rf", "xgb"), each = 3)
+column_metric <- rep(c("bias", "ubrmse", "r"), times = 2)
+column_titles <- c("Bias (RF)", "ubRMSE (RF)", "R (RF)", "Bias (XGB)", "ubRMSE (XGB)", "R (XGB)")
+period_labels <- c("Cross-validation period (2016-2019)", "Test period (2020-2021)")
 
-period_lookup <- c("cross-validation", "test_period")
-panel_counter <- 1L
+draw_figure <- function() {
+  plot.new()
 
-for (period_name in period_lookup) {
-  rf_metrics  <- stack(file.path(smap_dir, paste0("metrics_rf_", period_name, "_10km.nc")))
-  xgb_metrics <- stack(file.path(smap_dir, paste0("metrics_xgb_", period_name, "_10km.nc")))
+  # Column titles above the grid.
+  for (column_index in seq_along(column_titles)) {
+    column_left <- LEFT_STRIP + (column_index - 1) * PANEL_SIZE
+    draw_label(column_titles[column_index], column_left, column_left + PANEL_SIZE, 0, TOP_STRIP)
+  }
 
-  rf_metrics  <- projectRaster(rf_metrics, yanco_template, method = "ngb")
-  xgb_metrics <- projectRaster(xgb_metrics, yanco_template, method = "ngb")
+  for (period_index in seq_along(period_tags)) {
+    # Period label to the right of its three rows.
+    period_top <- TOP_STRIP + (period_index - 1) * 3 * PANEL_SIZE
+    draw_label(
+      period_labels[period_index],
+      DEVICE_WIDTH - RIGHT_STRIP, DEVICE_WIDTH, period_top, period_top + 3 * PANEL_SIZE,
+      srt = 90
+    )
 
-  for (region_name in c("study_area", "cluster_a", "cluster_b")) {
-    if (region_name == "study_area") {
-      rf_subset  <- rf_metrics
-      xgb_subset <- xgb_metrics
-      add_boxes  <- TRUE
-    } else if (region_name == "cluster_a") {
-      rf_subset  <- crop(rf_metrics, cluster_a_extent)
-      xgb_subset <- crop(xgb_metrics, cluster_a_extent)
-      add_boxes  <- FALSE
-    } else {
-      rf_subset  <- crop(rf_metrics, cluster_b_extent)
-      xgb_subset <- crop(xgb_metrics, cluster_b_extent)
-      add_boxes  <- FALSE
+    for (region_index in seq_along(region_names)) {
+      row_index <- (period_index - 1) * 3 + region_index
+      row_top   <- TOP_STRIP + (row_index - 1) * PANEL_SIZE
+
+      draw_label(region_labels[region_index], 0, LEFT_STRIP, row_top, row_top + PANEL_SIZE, srt = 90)
+
+      for (column_index in seq_along(column_titles)) {
+        model       <- column_models[column_index]
+        metric      <- column_metric[column_index]
+        layer_name  <- paste(model, period_tags[period_index], metric, sep = "_")
+        column_left <- LEFT_STRIP + (column_index - 1) * PANEL_SIZE
+        letter      <- panel_letters[(row_index - 1) * 6 + column_index]
+
+        set_region(
+          column_left, column_left + PANEL_SIZE, row_top, row_top + PANEL_SIZE,
+          mar = rep(0.5, 4),
+          cex = BASE_CEX
+        )
+
+        if (region_names[region_index] == "study_area") {
+          draw_metric_panel(
+            study_metrics[[layer_name]],
+            metric,
+            letter,
+            aoa_outline = aoa_outlines[aoa_outlines$model == model, ]
+          )
+        } else {
+          draw_metric_panel(cluster_metrics[[region_names[region_index]]][[layer_name]], metric, letter)
+        }
+      }
     }
+  }
 
-    rf_bias    <- rf_subset[[1]]
-    rf_ubrmse  <- rf_subset[[2]]
-    rf_cor     <- rf_subset[[3]]
-    xgb_bias   <- xgb_subset[[1]]
-    xgb_ubrmse <- xgb_subset[[2]]
-    xgb_cor    <- xgb_subset[[3]]
+  # Colour bars below the grid, centred under each pair of columns. The R
+  # title gets the height of the unit labels (vphantom) so that the three
+  # titles share one baseline.
+  bar_top     <- TOP_STRIP + 6 * PANEL_SIZE + 87
+  bar_bottom  <- bar_top + 16
+  bar_width   <- 570
+  bar_centres <- LEFT_STRIP + c(1, 3, 5) * PANEL_SIZE
+  bar_metrics <- c("bias", "ubrmse", "r")
+  bar_titles  <- list(
+    expression("Bias (m"^3 * "/m"^3 * ")"),
+    expression("ubRMSE (m"^3 * "/m"^3 * ")"),
+    expression(vphantom("(m"^3) * "R")
+  )
+  bar_ticks   <- list(seq(-0.08, 0.08, length.out = 7), seq(0, 0.15, by = 0.03), seq(0, 1, by = 0.2))
+  bar_labels  <- list(
+    c("-0.08", "", "", "0", "", "", "0.08"),
+    c("0", "0.03", "0.06", "0.09", "0.12", "0.15"),
+    c("0", "0.2", "0.4", "0.6", "0.8", "1.0")
+  )
 
-    rf_bias[rf_bias < -0.08]    <- -0.08
-    rf_bias[rf_bias > 0.08]     <- 0.08
-    rf_ubrmse[rf_ubrmse > 0.15] <- 0.15
-    rf_cor[rf_cor < 0]          <- 0
-
-    xgb_bias[xgb_bias < -0.08]    <- -0.08
-    xgb_bias[xgb_bias > 0.08]     <- 0.08
-    xgb_ubrmse[xgb_ubrmse > 0.15] <- 0.15
-    xgb_cor[xgb_cor < 0]          <- 0
-
-    plot_metric_panel(
-      rf_bias,
-      c(-0.08, 0.08),
-      grDevices::colorRampPalette(c("#2166ac", "#f7f7f7", "#b2182b"))(64),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) rf_aoa_outline else NULL
+  for (bar_index in seq_along(bar_metrics)) {
+    draw_colour_bar(
+      bar_metrics[bar_index],
+      bar_titles[[bar_index]],
+      bar_ticks[[bar_index]],
+      bar_labels[[bar_index]],
+      bar_centres[bar_index] - bar_width / 2,
+      bar_centres[bar_index] + bar_width / 2,
+      bar_top,
+      bar_bottom
     )
-    panel_counter <- panel_counter + 1L
-
-    plot_metric_panel(
-      rf_ubrmse,
-      c(0, 0.15),
-      sm_palette(),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) rf_aoa_outline else NULL
-    )
-    panel_counter <- panel_counter + 1L
-
-    plot_metric_panel(
-      rf_cor,
-      c(0, 1),
-      cor_palette(),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) rf_aoa_outline else NULL
-    )
-    panel_counter <- panel_counter + 1L
-
-    plot_metric_panel(
-      xgb_bias,
-      c(-0.08, 0.08),
-      grDevices::colorRampPalette(c("#2166ac", "#f7f7f7", "#b2182b"))(64),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) xgb_aoa_outline else NULL
-    )
-    panel_counter <- panel_counter + 1L
-
-    plot_metric_panel(
-      xgb_ubrmse,
-      c(0, 0.15),
-      sm_palette(),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) xgb_aoa_outline else NULL
-    )
-    panel_counter <- panel_counter + 1L
-
-    plot_metric_panel(
-      xgb_cor,
-      c(0, 1),
-      cor_palette(),
-      panel_tags[panel_counter],
-      add_boxes   = add_boxes,
-      aoa_outline = if (add_boxes) xgb_aoa_outline else NULL
-    )
-    panel_counter <- panel_counter + 1L
   }
 }
 
-dev.off()
-
+save_png(
+  "fig15_smap_performance_maps.png",
+  width  = DEVICE_WIDTH,
+  height = DEVICE_HEIGHT,
+  draw   = draw_figure
+)

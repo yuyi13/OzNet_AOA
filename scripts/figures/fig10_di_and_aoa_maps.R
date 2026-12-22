@@ -1,101 +1,167 @@
 #!/usr/bin/env Rscript
-# Script: 10_di_and_aoa_maps.R
-# Objective: Reproduce Fig. 10 showing study-area median DI and AOA maps for RF and XGB under CV and CC.
-# Author: Yi Yu; refactored by OpenAI Codex
+# Script: fig10_di_and_aoa_maps.R
+# Objective: Reproduce Fig. 10 of Yu et al. (2025): maps of the median DI (2016-2019, values above 5 drawn as 5) and of the AOA of the study area for RF and XGB based on the fourfold spatial CV and the cross-cluster (CC) design, with the DI thresholds and the AOA areas.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-04-06
-# Last updated: 2026-04-07
-# Inputs: Median DI rasters, AOA rasters, and threshold RDS files under OZNET_AOA_DATA_ROOT.
-# Outputs: 3_figure_scripts/generated/fig_10_di_and_aoa_maps.png
-# Usage: Rscript 3_figure_scripts/10_di_and_aoa_maps.R
-# Dependencies: raster
+# Last updated: 2026-12-21
+# Inputs: scripts/figures/source_data/fig10_di_median_study_area.tif, fig10_aoa_study_area.tif, fig10_di_thresholds_and_aoa_area.csv
+# Outputs: scripts/figures/outputs/fig10_di_and_aoa_maps.png
+# Usage: Rscript scripts/figures/fig10_di_and_aoa_maps.R
+# Dependencies: R packages terra, RColorBrewer
+# Plotting adapted from the original analysis code: 0_code/9_figures_aoa.R (processing archive).
 
-script_args <- commandArgs(trailingOnly = FALSE)
-script_file <- sub("^--file=", "", script_args[grep("^--file=", script_args)][1])
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
 source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-library(raster)
+# Geometry in pixels. The 2 x 4 map grid keeps the 400-pixel panels of the
+# original PNG (1600 x 800 pixels at 72 dpi), so that the original text
+# sizes and line widths apply unchanged; the strips hold the column titles,
+# row labels and legend row that were added in PowerPoint for the paper.
+PANEL_SIZE   <- 400
+LEFT_STRIP   <- 27
+TOP_STRIP    <- 30
+BOTTOM_STRIP <- 54
 
-plot_di_panel <- function(di_raster, threshold_value, panel_tag) {
-  di_raster[di_raster < 0] <- 0
-  di_raster[di_raster > 5] <- 5
+# Text sizes relative to the base size set by layout() (cex = 0.66 for a
+# layout with three or more columns): the panel text of the original code
+# and the text added for the paper.
+PANEL_TEXT_CEX <- 4
+STRIP_TEXT_CEX <- 3.75
 
-  plot(
-    di_raster,
-    legend = FALSE,
-    axes   = FALSE,
-    box    = FALSE,
-    zlim   = c(0, 5),
-    col    = di_palette()
-  )
-  rect(146.06, -34.77, 146.16, -34.67, border = "black", lwd = 2)
-  rect(146.25, -35.02, 146.35, -34.92, border = "black", lwd = 2)
-  legend(
-    "topleft",
-    legend = paste0("(", panel_tag, ") Threshold = ", round(threshold_value, 2)),
-    bty    = "n"
-  )
-}
+# Colour scales of the original code: Spectral ramp of 64 colours over DI
+# 0-5, and grey for the cells inside the AOA.
+DI_COLOURS <- grDevices::colorRampPalette(RColorBrewer::brewer.pal(11, "Spectral"))(64)
+DI_ZLIM    <- c(0, 5)
+AOA_GREY   <- "grey"
 
-plot_aoa_panel <- function(aoa_raster, panel_tag) {
-  plot(
-    aoa_raster,
-    legend = FALSE,
-    axes   = FALSE,
-    box    = FALSE,
-    col    = aoa_palette()
-  )
-  rect(146.06, -34.77, 146.16, -34.67, border = "black", lwd = 2)
-  rect(146.25, -35.02, 146.35, -34.92, border = "black", lwd = 2)
+# Draw one raster layer with graphics::image(), as raster::image() did in
+# the original code: at most 500,000 regularly sampled cells, drawn as one
+# raster image that fills the panel, with the panel frame and no axes.
+draw_layer <- function(layer, ...) {
+  sampled   <- terra::spatSample(layer, size = 500000, method = "regular", as.raster = TRUE, warn = FALSE)
+  row_order <- rev(seq_len(nrow(sampled)))
 
-  aoa_values <- getValues(aoa_raster)
-  aoa_share  <- sum(aoa_values == 1, na.rm = TRUE) / sum(!is.na(aoa_values)) * 100
-
-  legend(
-    "topleft",
-    legend = paste0("(", panel_tag, ") Area = ", round(aoa_share, 1), "%"),
-    bty    = "n"
+  image(
+    x         = terra::xFromCol(sampled, seq_len(ncol(sampled))),
+    y         = terra::yFromRow(sampled, row_order),
+    z         = t(terra::as.matrix(sampled, wide = TRUE)[row_order, , drop = FALSE]),
+    useRaster = TRUE,
+    xaxt      = "n",
+    yaxt      = "n",
+    xlab      = NA,
+    ylab      = NA,
+    ...
   )
 }
 
-data_root <- get_data_root()
-aoa_dir   <- file.path(data_root, "6_aoa_metrics", "study_area")
-caret_dir <- file.path(data_root, "3_model_fitting", "caret")
+# Write the panel text in the top-left corner, as the original code did.
+add_panel_text <- function(panel_text) {
+  legend("topleft", legend = panel_text, cex = PANEL_TEXT_CEX, bty = "n")
+}
 
-config <- data.frame(
-  model            = c("rf", "rf", "xgb", "xgb"),
-  caret_suffix     = c("4fold_spatial_cv", "cross_cluster", "4fold_spatial_cv", "cross_cluster"),
-  aoa_suffix       = c("spatial_cv", "cr_cluster", "spatial_cv", "cr_cluster"),
-  stringsAsFactors = FALSE
+# Median DI panel with the cluster boxes and the DI threshold.
+plot_di_panel <- function(di_layer, di_threshold, panel_letter) {
+  draw_layer(di_layer, zlim = DI_ZLIM, col = DI_COLOURS)
+  draw_cluster_boxes(lwd = 3)
+  add_panel_text(paste0("(", panel_letter, ") Threshold = ", format(round(di_threshold, 2), nsmall = 2)))
+}
+
+# AOA panel (grey inside the AOA) with the cluster boxes and the AOA area.
+plot_aoa_panel <- function(aoa_layer, aoa_percent, panel_letter) {
+  draw_layer(aoa_layer, col = c("transparent", AOA_GREY))
+  draw_cluster_boxes(lwd = 3)
+  add_panel_text(paste0("(", panel_letter, ") Area = ", format(round(aoa_percent, 1), nsmall = 1), "%"))
+}
+
+# Open a strip plot whose coordinates are pixels from its top-left corner.
+open_strip <- function(width, height) {
+  par(mar = c(0, 0, 0, 0))
+  plot.new()
+  plot.window(xlim = c(0, width), ylim = c(height, 0), xaxs = "i", yaxs = "i")
+}
+
+# Column titles centred above the four map columns.
+draw_column_titles <- function(titles) {
+  open_strip(4 * PANEL_SIZE, TOP_STRIP)
+  text(PANEL_SIZE * (seq_along(titles) - 0.5), TOP_STRIP / 2, labels = titles, cex = STRIP_TEXT_CEX)
+}
+
+# Row labels centred on the two map rows, reading upwards.
+draw_row_labels <- function(labels) {
+  open_strip(LEFT_STRIP, 2 * PANEL_SIZE)
+  text(LEFT_STRIP / 2, PANEL_SIZE * (seq_along(labels) - 0.5), labels = labels, srt = 90, cex = STRIP_TEXT_CEX)
+}
+
+# Horizontal colour bar drawn as fields::image.plot() draws its legend: the
+# colours are centred on equally spaced values from zlim[1] (at limit_x[1])
+# to zlim[2] (at limit_x[2]), so the strip extends half a colour beyond both
+# limits; outline, tick marks and labels below.
+draw_colour_bar <- function(limit_x, y_range, colours, zlim, ticks) {
+  n_colours <- length(colours)
+  half_step <- diff(limit_x) / (n_colours - 1) / 2
+  centres_x <- seq(limit_x[1], limit_x[2], length.out = n_colours)
+  rect(centres_x - half_step, y_range[1], centres_x + half_step, y_range[2], col = colours, border = NA)
+  rect(limit_x[1] - half_step, y_range[1], limit_x[2] + half_step, y_range[2], border = "black", lwd = 1)
+
+  tick_x <- limit_x[1] + (ticks - zlim[1]) / diff(zlim) * diff(limit_x)
+  segments(tick_x, y_range[2], tick_x, y_range[2] + 5)
+  text(tick_x, y_range[2] + 23, labels = ticks, cex = STRIP_TEXT_CEX * 0.96)
+}
+
+# Legend row: AOA symbol, cluster box and DI colour bar, at the positions of
+# the published figure (x in pixels of the map grid, y from the top).
+draw_legend_row <- function() {
+  open_strip(4 * PANEL_SIZE, BOTTOM_STRIP)
+  text_y <- 15
+
+  rect(414, 5.5, 429, 23.5, col = AOA_GREY, border = NA)
+  text(460, text_y, labels = "AOA", adj = c(0, 0.5), cex = STRIP_TEXT_CEX)
+
+  rect(589, 2.5, 614, 27, border = "black", lwd = 3)
+  text(644, text_y, labels = "Cluster", adj = c(0, 0.5), cex = STRIP_TEXT_CEX)
+
+  text(809, text_y, labels = "DI", adj = c(0, 0.5), cex = STRIP_TEXT_CEX)
+  draw_colour_bar(c(856.5, 1194), c(6.5, 19.5), DI_COLOURS, DI_ZLIM, seq(0, 5, by = 1))
+}
+
+di_stack      <- terra::rast(source_data_path("fig10_di_median_study_area.tif"))
+aoa_stack     <- terra::rast(source_data_path("fig10_aoa_study_area.tif"))
+summary_table <- read.csv(source_data_path("fig10_di_thresholds_and_aoa_area.csv"), stringsAsFactors = FALSE)
+
+# Panel order of the published figure: RF in the top row and XGB in the
+# bottom row, each with DI and AOA based on CV, then on CC.
+layer_order <- c("rf_cv", "rf_cc", "xgb_cv", "xgb_cc")
+
+draw_figure <- function() {
+  layout_matrix <- rbind(
+    c(0, 1, 1, 1, 1),
+    c(2, 4, 5, 6, 7),
+    c(2, 8, 9, 10, 11),
+    c(0, 3, 3, 3, 3)
+  )
+  layout(
+    layout_matrix,
+    widths  = c(LEFT_STRIP, rep(PANEL_SIZE, 4)),
+    heights = c(TOP_STRIP, PANEL_SIZE, PANEL_SIZE, BOTTOM_STRIP)
+  )
+
+  draw_column_titles(c("DI (CV)", "AOA (CV)", "DI (CC)", "AOA (CC)"))
+  draw_row_labels(c("RF", "XGB"))
+  draw_legend_row()
+
+  par(mar = c(0.5, 0.5, 0.5, 0.5))
+  for (layer_index in seq_along(layer_order)) {
+    layer_name  <- layer_order[layer_index]
+    layer_stats <- summary_table[summary_table$layer == layer_name, ]
+
+    plot_di_panel(di_stack[[layer_name]], layer_stats$di_threshold, letters[2 * layer_index - 1])
+    plot_aoa_panel(aoa_stack[[layer_name]], layer_stats$aoa_area_percent, letters[2 * layer_index])
+  }
+}
+
+save_png(
+  "fig10_di_and_aoa_maps.png",
+  width  = LEFT_STRIP + 4 * PANEL_SIZE,
+  height = TOP_STRIP + 2 * PANEL_SIZE + BOTTOM_STRIP,
+  draw   = draw_figure
 )
-
-open_png("fig_10_di_and_aoa_maps.png", width = 1600, height = 800, pointsize = 18)
-layout(matrix(seq_len(8), nrow = 2, byrow = TRUE))
-par(mar = c(0.5, 0.5, 0.5, 0.5))
-
-panel_tags <- letters[seq_len(8)]
-
-for (row_idx in seq_len(nrow(config))) {
-  threshold_info <- readRDS(
-    file.path(
-      caret_dir,
-      paste0(config$model[row_idx], "_tdi_caret_", config$caret_suffix[row_idx], ".rds")
-    )
-  )
-  di_raster <- raster(
-    file.path(
-      aoa_dir,
-      paste0("di_median_", config$model[row_idx], "_", config$aoa_suffix[row_idx], ".tif")
-    )
-  )
-  aoa_raster <- raster(
-    file.path(
-      aoa_dir,
-      paste0("aoa_major_", config$model[row_idx], "_", config$aoa_suffix[row_idx], ".tif")
-    )
-  )
-
-  plot_di_panel(di_raster, threshold_info$threshold, panel_tags[(row_idx - 1) * 2 + 1])
-  plot_aoa_panel(aoa_raster, panel_tags[(row_idx - 1) * 2 + 2])
-}
-
-dev.off()

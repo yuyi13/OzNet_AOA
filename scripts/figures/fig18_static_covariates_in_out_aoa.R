@@ -1,92 +1,113 @@
 #!/usr/bin/env Rscript
-# Script: 18_static_covariates_in_out_aoa.R
-# Objective: Reproduce Fig. 18 showing violin plots of static covariates within and outside the AOA.
-# Author: Yi Yu; refactored by OpenAI Codex
+# Script: fig18_static_covariates_in_out_aoa.R
+# Objective: Reproduce Fig. 18 of Yu et al. (2025): violin plots of the normalised DEM, normalised AWC, clay, sand and the area equipped for irrigation (a) within and (b) outside the AOA of the RF model (CV) in the study area, with the medians in red.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-04-06
-# Last updated: 2026-04-07
-# Inputs: Static raster layers, irrigation raster, and the RF study-area AOA raster.
-# Outputs: 3_figure_scripts/generated/fig_18_static_covariates_in_out_aoa.png
-# Usage: Rscript 3_figure_scripts/18_static_covariates_in_out_aoa.R
-# Dependencies: raster, vioplot
+# Last updated: 2026-12-21
+# Inputs: scripts/figures/source_data/fig18_static_covariates_binned.csv, fig18_static_covariates_summary.csv
+# Outputs: scripts/figures/outputs/fig18_static_covariates_in_out_aoa.png
+# Usage: Rscript scripts/figures/fig18_static_covariates_in_out_aoa.R
+# Dependencies: R packages vioplot (with sm)
+# Plotting adapted from the original analysis code: 0_code/9_figures_static_in_out_aoa.R (processing archive).
 
-script_args <- commandArgs(trailingOnly = FALSE)
-script_file <- sub("^--file=", "", script_args[grep("^--file=", script_args)][1])
+script_file <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)[1])
 source(file.path(dirname(normalizePath(script_file)), "figure_utils.R"))
 
-library(raster)
-library(vioplot)
+# Geometry in pixels. The two panels keep the original PNG (1400 x 600
+# pixels at 72 dpi), so that the original text sizes apply unchanged; thin
+# outer strips make room for the titles and the two-line label that were
+# added for the paper.
+FIGURE_WIDTH  <- 1400
+FIGURE_HEIGHT <- 600
+TOP_STRIP     <- 4
+BOTTOM_STRIP  <- 8
 
-extract_masked_values <- function(source_raster, mask_raster, mask_value) {
-  values <- getValues(mask(source_raster, mask_raster, maskvalue = mask_value))
-  values[!is.na(values)]
+# Text size of the titles and covariate labels added for the paper.
+LABEL_CEX <- 2.3
+
+# Violin colours of the original code: pals::coolwarm(6)[2] within the AOA
+# and pals::coolwarm(6)[5] outside the AOA.
+VIOLIN_COLOURS <- c(within = "#7B9DF7", outside = "#ED8467")
+
+# Covariates in the order of the violins.
+COVARIATES <- c("dem_norm", "awc_norm", "clay", "sand", "irrigation_area")
+
+binned_table  <- read.csv(source_data_path("fig18_static_covariates_binned.csv"), stringsAsFactors = FALSE)
+summary_table <- read.csv(source_data_path("fig18_static_covariates_summary.csv"), stringsAsFactors = FALSE)
+
+# Rebuild the cell values of one covariate and AOA group from the counts of
+# the 0.001-wide value bins (the violins are drawn from these values).
+rebuild_values <- function(aoa_group, covariate) {
+  bin_rows <- binned_table[binned_table$aoa_group == aoa_group & binned_table$covariate == covariate, ]
+  rep(bin_rows$value, bin_rows$n_cells)
 }
 
-plot_violin_panel <- function(value_list, fill_color, panel_tag, sample_size) {
-  vioplot(
-    value_list[[1]],
-    value_list[[2]],
-    value_list[[3]],
-    value_list[[4]],
-    value_list[[5]],
-    col   = fill_color,
-    xaxt  = "n",
-    ylim  = c(-0.1, 1),
-    names = c("DEM", "AWC", "Clay", "Sand", "Irrigation")
+# Vertical position in user coordinates of a row of pixels counted from the
+# top of the figure.
+pixel_row_to_user <- function(pixel_row) {
+  grconvertY(1 - pixel_row / (TOP_STRIP + FIGURE_HEIGHT + BOTTOM_STRIP), from = "ndc", to = "user")
+}
+
+# Covariate labels centred below the violins on the baselines of the
+# published figure (pixel rows 575 and 607), with "norm" as a subscript and
+# the irrigation label on two lines. Text is aligned on its bottom edge,
+# which for the subscripted labels is the bottom of the subscript.
+draw_covariate_labels <- function() {
+  baseline        <- pixel_row_to_user(575)
+  second_baseline <- pixel_row_to_user(607)
+  subscript_base  <- pixel_row_to_user(581)
+
+  text(1, subscript_base, labels = expression(DEM[norm]), adj = c(0.5, 0), cex = LABEL_CEX, xpd = NA)
+  text(2, subscript_base, labels = expression(AWC[norm]), adj = c(0.5, 0), cex = LABEL_CEX, xpd = NA)
+  text(c(3, 4, 5), baseline, labels = c("Clay", "Sand", "Irrigation"), adj = c(0.5, 0), cex = LABEL_CEX, xpd = NA)
+  text(5, second_baseline, labels = "area", adj = c(0.5, 0), cex = LABEL_CEX, xpd = NA)
+}
+
+# One panel: violins of the five covariates, sample number, medians as red
+# points and red labels, as in the original code; title and covariate
+# labels as added for the paper.
+plot_violin_panel <- function(aoa_group, panel_letter, title_text) {
+  group_values <- lapply(COVARIATES, function(covariate) {
+    rebuild_values(aoa_group, covariate)
+  })
+  group_stats <- summary_table[summary_table$aoa_group == aoa_group, ]
+  medians     <- group_stats$median[match(COVARIATES, group_stats$covariate)]
+  n_cells     <- group_stats$n_cells[group_stats$covariate == "dem_norm"]
+
+  vioplot::vioplot(
+    group_values,
+    col      = VIOLIN_COLOURS[[aoa_group]],
+    xaxt     = "n",
+    cex.axis = 3,
+    ylim     = c(-0.1, 1),
+    names    = c("DEM", "AWC", "Clay", "Sand", "Irrigation area (%)")
   )
+
   legend(
     "topleft",
-    legend = paste0("(", panel_tag, ") N = ", format(sample_size, big.mark = ",")),
+    legend = paste0("(", panel_letter, ") Sample number = ", formatC(n_cells, format = "d", big.mark = ",")),
+    cex    = 2,
     bty    = "n"
   )
+  points(seq_along(medians), medians, col = "red", pch = 19, cex = 2)
+  text(seq_along(medians), -0.1, labels = format(round(medians, 2), nsmall = 2), col = "red", cex = 2.3)
 
-  medians <- vapply(value_list, stats::median, numeric(1), na.rm = TRUE)
-  points(seq_along(value_list), medians, col = "red", pch = 19, cex = 1.4)
-  text(seq_along(value_list), -0.08, labels = format_medians(medians), col = "red", cex = 0.9)
+  mtext(title_text, side = 3, line = 0.5, cex = LABEL_CEX)
+  draw_covariate_labels()
 }
 
-data_root       <- get_data_root()
-static_dir      <- file.path(data_root, "0_static_layers", "100m")
-irrigation_path <- "/datasets/work/d61-af-soilmoisture/work/agri_drought/irrigation_area/gmia_v5_aei_pct.asc"
-aoa_path        <- file.path(data_root, "6_aoa_metrics", "study_area", "aoa_major_rf_spatial_cv.tif")
+draw_figure <- function() {
+  par(omi = c(BOTTOM_STRIP, 0, TOP_STRIP, 0) / 72)
+  layout(cbind(1, 2))
+  par(mar = c(4, 3, 2, 2))
 
-dem  <- raster(file.path(static_dir, "dem_100m.tif"))
-awc  <- raster(file.path(static_dir, "awc_100m.tif"))
-clay <- raster(file.path(static_dir, "clay_100m.tif"))
-sand <- raster(file.path(static_dir, "sand_100m.tif"))
+  plot_violin_panel("within", "a", "Within AOA")
+  plot_violin_panel("outside", "b", "Outside AOA")
+}
 
-dem <- calc(dem, fun = normalise_min_max)
-awc <- calc(awc, fun = normalise_min_max)
-
-irrigation                  <- raster(irrigation_path)
-projection(irrigation)      <- "+proj=longlat +datum=WGS84 +no_defs"
-irrigation                  <- projectRaster(irrigation, dem, method = "ngb")
-irrigation                  <- irrigation * 0.01
-irrigation[irrigation == 0] <- NA
-
-aoa <- raster(aoa_path)
-aoa <- aggregate(aoa, fact = 10, fun = max, na.rm = TRUE)
-aoa <- resample(aoa, dem, method = "ngb")
-
-within_aoa <- list(
-  dem        = extract_masked_values(dem, aoa, 0),
-  awc        = extract_masked_values(awc, aoa, 0),
-  clay       = extract_masked_values(clay, aoa, 0),
-  sand       = extract_masked_values(sand, aoa, 0),
-  irrigation = extract_masked_values(irrigation, aoa, 0)
+save_png(
+  "fig18_static_covariates_in_out_aoa.png",
+  width  = FIGURE_WIDTH,
+  height = TOP_STRIP + FIGURE_HEIGHT + BOTTOM_STRIP,
+  draw   = draw_figure
 )
-outside_aoa <- list(
-  dem        = extract_masked_values(dem, aoa, 1),
-  awc        = extract_masked_values(awc, aoa, 1),
-  clay       = extract_masked_values(clay, aoa, 1),
-  sand       = extract_masked_values(sand, aoa, 1),
-  irrigation = extract_masked_values(irrigation, aoa, 1)
-)
-
-open_png("fig_18_static_covariates_in_out_aoa.png", width = 1400, height = 600, pointsize = 18)
-layout(matrix(seq_len(2), nrow = 1))
-par(mar = c(4, 3, 2, 2))
-
-plot_violin_panel(within_aoa, "#4c78a8", "a", length(within_aoa$dem))
-plot_violin_panel(outside_aoa, "#f58518", "b", length(outside_aoa$dem))
-
-dev.off()

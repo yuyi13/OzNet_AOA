@@ -1,116 +1,126 @@
 #!/usr/bin/env Rscript
 # Script: figure_utils.R
-# Objective: Provide shared helpers for the refactored OzNet_AOA figure scripts.
-# Author: Yi Yu; refactored by OpenAI Codex
+# Objective: Provide the shared paths, colours and PNG wrapper used by every OzNet_AOA figure script.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-04-06
-# Last updated: 2026-04-07
-# Inputs: Repository paths plus optional OZNET_AOA_DATA_ROOT and OZNET_GRAPHICS_HELPER environment variables.
-# Outputs: Helper functions for figure paths, palettes, summary labels, and common plotting setup.
-# Usage: source("3_figure_scripts/figure_utils.R")
+# Last updated: 2026-12-21
+# Inputs: None; the figure scripts source this file and read their own inputs from scripts/figures/source_data/.
+# Outputs: Helper functions only; figures are written by save_png() into scripts/figures/outputs/.
+# Usage: source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])), "figure_utils.R"))
 # Dependencies: base R
 
-get_script_path <- function() {
+# Locate the folder of the running figure script, so that every path works
+# whatever the working directory of the caller.
+get_script_dir <- function() {
   args     <- commandArgs(trailingOnly = FALSE)
   file_arg <- grep("^--file=", args, value = TRUE)
 
   if (length(file_arg) == 0) {
-    stop("Figure scripts are intended to be run with Rscript.")
+    stop("Run the figure scripts with Rscript, for example: Rscript scripts/figures/fig06_boxplots_spatial_cv.R")
   }
 
-  normalizePath(sub("^--file=", "", file_arg[1]), winslash = "/", mustWork = TRUE)
+  dirname(normalizePath(sub("^--file=", "", file_arg[1]), winslash = "/", mustWork = TRUE))
 }
 
-get_script_dir <- function() {
-  dirname(get_script_path())
-}
-
+# Return the repository root, two levels above scripts/figures/.
 get_repo_root <- function() {
-  normalizePath(file.path(get_script_dir(), ".."), winslash = "/", mustWork = TRUE)
+  normalizePath(file.path(get_script_dir(), "..", ".."), winslash = "/", mustWork = TRUE)
 }
 
-get_generated_dir <- function() {
-  file.path(get_script_dir(), "generated")
-}
+# Return the path of a source data file and stop early with a clear message
+# when it is missing, because a missing input is the most likely failure.
+source_data_path <- function(...) {
+  path <- file.path(get_script_dir(), "source_data", ...)
 
-get_data_root <- function() {
-  Sys.getenv(
-    "OZNET_AOA_DATA_ROOT",
-    unset = "/datasets/work/d61-af-soilmoisture/work/model_averaging"
-  )
-}
-
-read_oznet_sites <- function() {
-  repo_path    <- file.path(get_repo_root(), "0_ancillary", "OzNet_study_sites.csv")
-  archive_path <- file.path(get_data_root(), "0_code", "oznet_studysites.csv")
-
-  if (file.exists(repo_path)) {
-    return(read.csv(repo_path))
+  if (!file.exists(path)) {
+    stop("Missing source data file: ", path)
   }
 
-  read.csv(archive_path)
+  path
 }
 
-open_png <- function(filename, width, height, pointsize = 12) {
-  output_dir <- get_generated_dir()
-  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+# Return the path of a bundled input in ancillary/ (station tables, site list,
+# example rasters), checked in the same way as the source data.
+ancillary_path <- function(...) {
+  path <- file.path(get_repo_root(), "ancillary", ...)
 
-  output_path <- file.path(output_dir, filename)
-  png(
-    filename  = output_path,
+  if (!file.exists(path)) {
+    stop("Missing ancillary file: ", path)
+  }
+
+  path
+}
+
+# Return the output path of a figure; outputs/ is ignored by Git, so running a
+# script never changes a tracked file.
+output_path <- function(file_name) {
+  output_dir <- file.path(get_script_dir(), "outputs")
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  file.path(output_dir, file_name)
+}
+
+# Open a PNG device, run the drawing function and always close the device,
+# even when drawing fails. Cairo is used where R has it, because it writes the
+# exact sRGB colours of the palettes (the default Quartz device on macOS
+# converts them to a display colour profile). Arial is the font of every
+# figure; on Linux, fontconfig substitutes a metric-compatible font.
+save_png <- function(file_name, width, height, draw, pointsize = 12, res = NA, family = "Arial") {
+  path        <- output_path(file_name)
+  bitmap_type <- ifelse(isTRUE(capabilities("cairo")), "cairo", getOption("bitmapType"))
+
+  grDevices::png(
+    filename  = path,
     width     = width,
     height    = height,
     pointsize = pointsize,
-    family    = "Arial"
+    res       = res,
+    family    = family,
+    type      = bitmap_type
   )
-  par(family = "Arial")
+  on.exit(grDevices::dev.off(), add = TRUE)
 
-  invisible(output_path)
+  draw()
+  message("Wrote ", path)
+  invisible(path)
 }
 
-normalise_min_max <- function(x) {
-  value_range <- range(x, na.rm = TRUE)
-  span        <- diff(value_range)
+# NEJM palette (ggsci), the colour set of the published figures and of RECAP.
+NEJM_COLOURS <- c(
+  red    = "#BC3C29",
+  blue   = "#0072B5",
+  orange = "#E18727",
+  green  = "#20854E",
+  purple = "#7876B1",
+  slate  = "#6F99AD",
+  yellow = "#FFDC91",
+  pink   = "#EE4C97"
+)
 
-  if (!is.finite(span) || span == 0) {
-    return(rep(NA_real_, length(x)))
+# Extents (longitude and latitude) of the two OzNet clusters drawn as boxes on
+# the maps of the study area.
+CLUSTER_EXTENTS <- data.frame(
+  cluster = c("A", "B"),
+  xmin    = c(146.06, 146.25),
+  xmax    = c(146.16, 146.35),
+  ymin    = c(-34.77, -35.02),
+  ymax    = c(-34.67, -34.92)
+)
+
+# Draw the two cluster boxes on the current map panel.
+draw_cluster_boxes <- function(border = "black", lwd = 2) {
+  for (box_index in seq_len(nrow(CLUSTER_EXTENTS))) {
+    rect(
+      xleft   = CLUSTER_EXTENTS$xmin[box_index],
+      ybottom = CLUSTER_EXTENTS$ymin[box_index],
+      xright  = CLUSTER_EXTENTS$xmax[box_index],
+      ytop    = CLUSTER_EXTENTS$ymax[box_index],
+      border  = border,
+      lwd     = lwd
+    )
   }
-
-  (x - value_range[1]) / span
 }
 
-albedo_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#2c7bb6", "#abd9e9", "#ffffbf", "#fdae61", "#d7191c"))(n)
+# Read the OzNet site list bundled in ancillary/.
+read_oznet_sites <- function() {
+  read.csv(ancillary_path("OzNet_study_sites.csv"))
 }
-
-ndvi_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#f7fcf5", "#74c476", "#006d2c"))(n)
-}
-
-lst_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#313695", "#74add1", "#fdae61", "#d73027", "#a50026"))(n)
-}
-
-sm_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#f7fbff", "#9ecae1", "#3182bd", "#08519c", "#08306b"))(n)
-}
-
-di_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#5e4fa2", "#3288bd", "#e6f598", "#fdae61", "#d53e4f"))(n)
-}
-
-cor_palette <- function(n = 64) {
-  grDevices::colorRampPalette(c("#f7fcfd", "#99d8c9", "#2ca25f", "#00441b"))(n)
-}
-
-aoa_palette <- function() {
-  c("white", "grey60")
-}
-
-add_panel_tag <- function(tag, cex = 1.2) {
-  legend("topleft", legend = paste0("(", tag, ")"), bty = "n", cex = cex)
-}
-
-format_medians <- function(x, digits = 2) {
-  format(round(x, digits), nsmall = digits)
-}
-
