@@ -1,49 +1,53 @@
 #!/usr/bin/env Rscript
 # Script: demo.R
-# Objective: Demonstrate AOA calculation for an XGBoost soil-moisture model using OzNet training data and example predictor rasters.
-# Author: Yi Yu
+# Objective: Train an XGBoost soil-moisture model on the bundled OzNet data, map its dissimilarity index (DI) and area of applicability (AOA) for one day, and compare the result with the 2025 reference run.
+# Author: Yi Yu (with assistance from Claude)
 # Created: 2025-04-27
-# Last updated: 2026-04-07
-# Inputs: OzNet cleaned tables, static rasters, and dynamic rasters under 0_ancillary/.
-# Outputs: Model RDS files in 1_aoa_demo/ and figures/fig_aoa_demo.jpg.
-# Usage: Rscript 1_aoa_demo/demo.R
-# Dependencies: R packages ncdf4, terra, raster, caret, CAST, RColorBrewer, xgboost
+# Last updated: 2026-12-21
+# Inputs: ancillary/OzNet_study_sites.csv, ancillary/OzNet_cleaned_data/, ancillary/var_static/, ancillary/var_dynamic/ and demo/reference/expected_summary.csv.
+# Outputs: demo/outputs/ with the trained model and trainDI objects (RDS), aoa_summary.csv and fig_aoa_demo.jpg.
+# Usage: Rscript demo/demo.R
+# Dependencies: R packages terra, caret, CAST, xgboost, plyr (used by caret for xgbTree), RColorBrewer
 
-required_packages <- c(
-  "ncdf4",
-  "terra",
-  "raster",
-  "caret",
-  "CAST",
-  "RColorBrewer",
-  "xgboost"
-)
+# Stop early with one clear message when a package is missing. The demo does
+# not install anything itself, so it never changes the user's R library.
+required_packages <- c("terra", "caret", "CAST", "xgboost", "plyr", "RColorBrewer")
+missing_packages  <- required_packages[!vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)]
 
-for (package_name in required_packages) {
-  if (!requireNamespace(package_name, quietly = TRUE)) {
-    install.packages(package_name, repos = "https://cloud.r-project.org")
-  }
+if (length(missing_packages) > 0) {
+  stop(
+    "Missing R packages: ", paste(missing_packages, collapse = ", "), "\n",
+    "Install them with: install.packages(c(\"", paste(missing_packages, collapse = "\", \""), "\"))"
+  )
 }
 
-library(ncdf4)
-library(terra)
-library(raster)
-library(caret)
-library(CAST)
-library(RColorBrewer)
-library(xgboost)
+suppressPackageStartupMessages({
+  library(terra)
+  library(caret)
+  library(CAST)
+})
 
-path_to_oznet   <- "0_ancillary/OzNet_cleaned_data"
-path_to_static  <- "0_ancillary/var_static"
-path_to_dynamic <- "0_ancillary/var_dynamic"
-out_path        <- "1_aoa_demo"
-figures_path    <- "figures"
+# Locate the repository root from the path of this script, so that the demo
+# runs from any working directory.
+script_args <- commandArgs(trailingOnly = FALSE)
+script_file <- sub("^--file=", "", grep("^--file=", script_args, value = TRUE)[1])
+repo_root   <- normalizePath(file.path(dirname(script_file), ".."), mustWork = TRUE)
 
+path_to_oznet   <- file.path(repo_root, "ancillary", "OzNet_cleaned_data")
+path_to_static  <- file.path(repo_root, "ancillary", "var_static")
+path_to_dynamic <- file.path(repo_root, "ancillary", "var_dynamic")
+reference_path  <- file.path(repo_root, "demo", "reference", "expected_summary.csv")
+out_path        <- file.path(repo_root, "demo", "outputs")
+
+# Generated files go to demo/outputs/, which Git ignores, so a run never
+# changes a tracked file.
 dir.create(out_path, recursive = TRUE, showWarnings = FALSE)
-dir.create(figures_path, recursive = TRUE, showWarnings = FALSE)
 
+# Gather the training data: the cleaned daily tables of the 28 OzNet stations
+# for the cross-validation period of the paper (2016-2019). Each site keeps the
+# fold number (column iteration) of the fourfold spatial cross-validation.
 study_dates <- seq(as.Date("2016-01-01"), as.Date("2019-12-31"), by = "day")
-oznet_valid <- read.csv("0_ancillary/OzNet_study_sites.csv")
+oznet_valid <- read.csv(file.path(repo_root, "ancillary", "OzNet_study_sites.csv"))
 
 training_tables <- vector("list", nrow(oznet_valid))
 
@@ -56,30 +60,23 @@ for (site_index in seq_len(nrow(oznet_valid))) {
   in_period <- as.Date(single_df_train$time) >= study_dates[1] &
     as.Date(single_df_train$time) <= study_dates[length(study_dates)]
 
-  single_df_train                <- single_df_train[in_period, , drop = FALSE]
-  single_df_train$fold           <- oznet_valid$iteration[site_index]
-  training_tables[[site_index]]  <- single_df_train
+  single_df_train               <- single_df_train[in_period, , drop = FALSE]
+  single_df_train$fold          <- oznet_valid$iteration[site_index]
+  training_tables[[site_index]] <- single_df_train
 }
 
 whole_df_train <- do.call(rbind, training_tables)
 
-# Remove extreme NDVI disagreements between native and downscaled predictors.
+# Remove days on which the downscaled NDVI departs from MODIS NDVI by more than
+# 0.4, a sign of a failed fusion, then drop incomplete rows.
 huge_ndvi_diff <- which(abs(whole_df_train$ndvi_100m - whole_df_train$ndvi_500m) > 0.4)
 if (length(huge_ndvi_diff) > 0) {
   whole_df_train <- whole_df_train[-huge_ndvi_diff, , drop = FALSE]
 }
 whole_df_train <- na.omit(whole_df_train)
 
-# CAST::CreateSpacetimeFolds can prepare location/time-aware folds for spatiotemporal tasks.
-# spatial_cv <- CAST::CreateSpacetimeFolds(
-#   whole_df_train,
-#   spacevar = "sitename",
-#   timevar = NA,
-#   k = 4,
-#   class = NA,
-#   seed = 13
-# )
-
+# Build the fourfold spatial cross-validation: each fold trains on the sites of
+# the other three folds, so a model is always tested on unseen locations.
 spatial_cv_idx <- vector("list", 4)
 for (fold_index in seq_len(4)) {
   spatial_cv_idx[[fold_index]] <- which(whole_df_train$fold != fold_index)
@@ -93,130 +90,122 @@ predictor_names <- c(
 response_train   <- whole_df_train[["insitu_sm"]]
 predictors_train <- whole_df_train[, predictor_names, drop = FALSE]
 
+# Train the XGBoost model with caret, as in the paper, with a fixed seed. The
+# 2025 version also passed importance = TRUE, which XGBoost ignores (version 3
+# warns about it once per fit), so it is left out.
+message("Training the XGBoost model with a fourfold spatial cross-validation (about two minutes) ...")
 set.seed(13)
 xgb_model <- caret::train(
-  x          = predictors_train,
-  y          = response_train,
-  method     = "xgbTree",
-  importance = TRUE,
-  trControl  = trainControl(method = "cv", index = spatial_cv_idx)
+  x         = predictors_train,
+  y         = response_train,
+  method    = "xgbTree",
+  trControl = trainControl(method = "cv", index = spatial_cv_idx)
 )
 
-saveRDS(
-  xgb_model,
-  file = file.path(out_path, "xgb_model_caret_4fold_spatial_cv.rds")
+saveRDS(xgb_model, file = file.path(out_path, "xgb_model_caret_4fold_spatial_cv.rds"))
+
+# Compute the dissimilarity index of the training data (trainDI). Its threshold
+# separates prediction locations similar enough to the training data (inside
+# the AOA) from those that are not.
+xgb_tdi <- trainDI(xgb_model, verbose = FALSE)
+saveRDS(xgb_tdi, file = file.path(out_path, "xgb_tdi_caret_4fold_spatial_cv.rds"))
+
+# Stack the 13 predictor rasters of 5 February 2016 in the order of the model.
+static_files <- c(
+  "DEM_100m_resampled.tif",
+  "AWC_100m_resampled.tif",
+  "CLY_100m_resampled.tif",
+  "SLT_100m_resampled.tif",
+  "SND_100m_resampled.tif"
 )
-
-xgb_tdi <- trainDI(xgb_model)
-print(xgb_tdi)
-
-saveRDS(
-  xgb_tdi,
-  file = file.path(out_path, "xgb_tdi_caret_4fold_spatial_cv.rds")
+dynamic_files <- c(
+  "ubESTARFM_LST_cloudrm_20160205.tif",
+  "ESTARFM_albedo_NBAR_cloudrm_20160205.tif",
+  "ESTARFM_NDVI_NBAR_cloudrm_20160205.tif",
+  "CMRSET_Landsat_ET_2016_02_01.tif",
+  "ANUClimate_v2-0_tavg_daily_20160205.tif",
+  "ANUClimate_v2-0_vpd_daily_20160205.tif",
+  "ANUClimate_v2-0_srad_daily_20160205.tif",
+  "ANUClimate_v2-0_rain_daily_20160205.tif"
 )
-
-rst_dem  <- rast(file.path(path_to_static, "DEM_100m_resampled.tif"))
-rst_awc  <- rast(file.path(path_to_static, "AWC_100m_resampled.tif"))
-rst_clay <- rast(file.path(path_to_static, "CLY_100m_resampled.tif"))
-rst_silt <- rast(file.path(path_to_static, "SLT_100m_resampled.tif"))
-rst_sand <- rast(file.path(path_to_static, "SND_100m_resampled.tif"))
-
-rst_alb  <- rast(file.path(path_to_dynamic, "ESTARFM_albedo_NBAR_cloudrm_20160205.tif"))
-rst_lst  <- rast(file.path(path_to_dynamic, "ubESTARFM_LST_cloudrm_20160205.tif"))
-rst_ndvi <- rast(file.path(path_to_dynamic, "ESTARFM_NDVI_NBAR_cloudrm_20160205.tif"))
-rst_et   <- rast(file.path(path_to_dynamic, "CMRSET_Landsat_ET_2016_02_01.tif"))
-rst_tavg <- rast(file.path(path_to_dynamic, "ANUClimate_v2-0_tavg_daily_20160205.tif"))
-rst_vpd  <- rast(file.path(path_to_dynamic, "ANUClimate_v2-0_vpd_daily_20160205.tif"))
-rst_srad <- rast(file.path(path_to_dynamic, "ANUClimate_v2-0_srad_daily_20160205.tif"))
-rst_rain <- rast(file.path(path_to_dynamic, "ANUClimate_v2-0_rain_daily_20160205.tif"))
-
-pred_stk <- c(
-  rst_dem, rst_awc, rst_clay, rst_silt, rst_sand,
-  rst_lst, rst_alb, rst_ndvi, rst_et,
-  rst_tavg, rst_vpd, rst_srad, rst_rain
-)
-
+pred_stk <- rast(c(
+  file.path(path_to_static, static_files),
+  file.path(path_to_dynamic, dynamic_files)
+))
 names(pred_stk) <- predictor_names
 
-pred_sm <- terra::predict(pred_stk, model = xgb_model, na.rm = TRUE)
+# Predict soil moisture and derive the DI and AOA of every 100 m cell.
+message("Predicting soil moisture and computing the DI and AOA (about a minute) ...")
+pred_sm    <- terra::predict(pred_stk, model = xgb_model, na.rm = TRUE)
+aoa_metric <- aoa(newdata = pred_stk, trainDI = xgb_tdi, verbose = FALSE)
 
-aoa_metric <- aoa(newdata = pred_stk, trainDI = xgb_tdi)
+di_values  <- values(aoa_metric$DI, mat = FALSE)
+aoa_values <- values(aoa_metric$AOA, mat = FALSE)
 
-sm_di             <- aoa_metric$DI
-sm_di[sm_di > 5]  <- 5
-sm_di[sm_di < 0]  <- 0
+# Summarise the run with the same definitions as the 2025 reference: the AOA
+# share counts the cells inside the AOA against all cells of the map.
+run_summary <- data.frame(
+  metric = c("aoa_threshold", "aoa_area_percent", "di_min", "di_max"),
+  value  = c(
+    xgb_tdi$threshold,
+    sum(aoa_values == 1, na.rm = TRUE) / length(aoa_values) * 100,
+    min(di_values, na.rm = TRUE),
+    max(di_values, na.rm = TRUE)
+  )
+)
+write.csv(run_summary, file.path(out_path, "aoa_summary.csv"), row.names = FALSE)
 
-sm_aoa <- aoa_metric$AOA
+# Compare with the 2025 reference run. Package versions change the trained
+# model slightly, so small differences are expected; large ones suggest a
+# problem with the inputs or the environment.
+reference          <- read.csv(reference_path)
+comparison         <- merge(reference[, c("metric", "reference_2025")], run_summary, by = "metric", sort = FALSE)
+comparison$diff_pc <- round((comparison$value - comparison$reference_2025) / comparison$reference_2025 * 100, 1)
 
-print(aoa_metric)
+cat("\nComparison with the 2025 reference run (demo/reference/expected_summary.csv):\n")
+print(format(comparison, digits = 4), row.names = FALSE)
+cat("\nPredictor weights of this run:\n")
+print(round(unlist(xgb_tdi$weight), 4))
+
+# Draw the soil-moisture prediction, the DI (clipped to 0-5 for display) and
+# the AOA, with the two OzNet clusters as boxes.
+sm_di <- clamp(aoa_metric$DI, lower = 0, upper = 5)
 
 sm_colours <- colorRampPalette(
   c("white", "peru", "orange", "yellow", "forestgreen", "deepskyblue", "navy", "black")
 )
 spectral_ramp <- colorRampPalette(RColorBrewer::brewer.pal(11, "Spectral"))
 
-jpeg(
-  file.path(figures_path, "fig_aoa_demo.jpg"),
-  width  = 1150,
-  height = 450
-)
+draw_cluster_boxes <- function() {
+  rect(146.06, -34.77, 146.16, -34.67, lwd = 3)
+  rect(146.25, -35.02, 146.35, -34.92, lwd = 3)
+}
 
-layout(cbind(1, 2, 3))
-par(mar = c(0.5, 0.5, 4, 0.5), family = "Arial")
+draw_demo_figure <- function() {
+  layout(cbind(1, 2, 3))
+  par(mar = c(0.5, 0.5, 4, 0.5))
 
-image(
-  raster(pred_sm),
-  zlim = c(0, 0.5),
-  col  = sm_colours(64),
-  xaxt = "n",
-  yaxt = "n",
-  xlab = NA,
-  ylab = NA
-)
-rect(146.06, -34.77, 146.16, -34.67, lwd = 3)
-rect(146.25, -35.02, 146.35, -34.92, lwd = 3)
-mtext("SM prediction", side = 3, cex = 2)
+  image(pred_sm, zlim = c(0, 0.5), col = sm_colours(64), axes = FALSE, xlab = NA, ylab = NA, maxcell = ncell(pred_sm))
+  draw_cluster_boxes()
+  mtext("SM prediction", side = 3, cex = 2)
 
-image(
-  raster(sm_di),
-  zlim = c(0, 5),
-  col  = spectral_ramp(64),
-  xaxt = "n",
-  yaxt = "n",
-  xlab = NA,
-  ylab = NA
-)
-rect(146.06, -34.77, 146.16, -34.67, lwd = 3)
-rect(146.25, -35.02, 146.35, -34.92, lwd = 3)
-mtext("DI", side = 3, cex = 2)
+  image(sm_di, zlim = c(0, 5), col = spectral_ramp(64), axes = FALSE, xlab = NA, ylab = NA, maxcell = ncell(sm_di))
+  draw_cluster_boxes()
+  mtext("DI", side = 3, cex = 2)
+  legend("topleft", legend = paste0("Threshold = ", round(xgb_tdi$threshold, 2)), cex = 2.5, bty = "n")
 
-legend(
-  "topleft",
-  legend = paste0("Threshold = ", round(xgb_tdi$threshold, 2)),
-  cex    = 2.5,
-  bty    = "n"
-)
+  image(aoa_metric$AOA, col = c("transparent", "grey"), axes = FALSE, xlab = NA, ylab = NA, maxcell = ncell(aoa_metric$AOA))
+  draw_cluster_boxes()
+  mtext("AOA", side = 3, cex = 2)
+  legend("topleft", legend = paste0("Area = ", round(run_summary$value[2], 1), "%"), cex = 2.5, bty = "n")
+}
 
-image(
-  raster(sm_aoa),
-  col  = c("transparent", "grey"),
-  xaxt = "n",
-  yaxt = "n",
-  xlab = NA,
-  ylab = NA
-)
-rect(146.06, -34.77, 146.16, -34.67, lwd = 3)
-rect(146.25, -35.02, 146.35, -34.92, lwd = 3)
-mtext("AOA", side = 3, cex = 2)
+# Write the figure; on.exit() closes the device even if drawing fails.
+save_demo_figure <- function(path) {
+  jpeg(path, width = 1150, height = 450)
+  on.exit(dev.off(), add = TRUE)
+  draw_demo_figure()
+}
 
-aoa_values <- as.vector(sm_aoa)
-aoa_perc   <- length(which(aoa_values == 1)) / length(aoa_values) * 100
-
-legend(
-  "topleft",
-  legend = paste0("Area = ", round(aoa_perc, 1), "%"),
-  cex    = 2.5,
-  bty    = "n"
-)
-
-dev.off()
+save_demo_figure(file.path(out_path, "fig_aoa_demo.jpg"))
+message("Outputs written to ", out_path)

@@ -1,0 +1,5 @@
+metric,reference_2025,description
+aoa_threshold,0.3445035,DI threshold of the trained XGBoost model (trainDI)
+aoa_area_percent,37.84,Share of all map cells inside the AOA on 5 February 2016
+di_min,0.0019277,Minimum DI on 5 February 2016
+di_max,12.0456852,Maximum DI on 5 February 2016
