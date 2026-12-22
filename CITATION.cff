@@ -8,6 +8,8 @@ authors:
     orcid: "https://orcid.org/0000-0002-1140-2713"
 repository-code: "https://github.com/yuyi13/OzNet_AOA"
 doi: "10.5281/zenodo.15290777"
+version: 1.0.0
+date-released: "2026-12-22"
 license: MIT
 keywords:
   - soil moisture
